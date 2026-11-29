@@ -265,7 +265,9 @@ export function tableQuery(meta: TableMeta, columns: string[], since?: string, e
   if (has('modifiedon')) props.add('modifiedon');
   const filters: string[] = [];
   if (has('statecode')) filters.push('statecode eq 0');
-  if (since && has('modifiedon')) filters.push(`modifiedon gt ${since}`);
+  // Always send UTC with a Z: a "+00:00" offset (as the database returns it) turns into a space in the address.
+  const sinceUtc = since && !isNaN(Date.parse(since)) ? new Date(since).toISOString() : '';
+  if (sinceUtc && has('modifiedon')) filters.push(`modifiedon gt ${sinceUtc}`);
   const parts = [`$select=${[...props].filter(Boolean).join(',')}`];
   if (filters.length) parts.push(`$filter=${filters.join(' and ')}`);
   if (expand) parts.push(`$expand=${expand}`);
