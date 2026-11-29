@@ -4,6 +4,7 @@ import { addKeyword, deleteKeyword, listKeywords, updateKeyword, type Keyword } 
 import { plural, shortWhen } from '../lib/format';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
+import { rescanAll } from '../lib/mailAccounts';
 
 type Sort = 'count' | 'name' | 'recent';
 
@@ -61,8 +62,10 @@ export function KeywordsPage() {
             await addKeyword(k);
             setAdding('');
             setError('');
-            toast(`Added “${k}”. It catches new mail from now on.`);
             await load();
+            // Look for it in the mail already in each connected account's watched folders too.
+            const accounts = await rescanAll().catch(() => 0);
+            toast(accounts ? `Added “${k}”. Junk is checking your connected mail for it now.` : `Added “${k}”. It catches new mail from now on.`);
           } catch (err) {
             setError((err as Error).message);
           }

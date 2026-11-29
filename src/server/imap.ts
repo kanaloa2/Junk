@@ -145,38 +145,56 @@ export class ImapMailbox implements Mailbox {
       const found = ((await this.client.search({ uid: `${last + 1}:*` }, { uid: true })) || []).filter((u) => u > last).sort((a, b) => a - b);
       const uids = found.slice(0, limit);
       if (!uids.length) return { messages: [], more: false, cursor: { uidValidity: validity, lastUid: Math.max(last, box.uidNext - 1) } };
-      const sizes = await this.client.fetchAll(uids, { uid: true, size: true }, { uid: true });
-      const small = sizes.filter((m) => (m.size ?? 0) <= MAX_SOURCE).map((m) => m.uid);
-      const big = sizes.filter((m) => (m.size ?? 0) > MAX_SOURCE).map((m) => m.uid);
-      const fetched = [
-        ...(small.length ? await this.client.fetchAll(small, { uid: true, source: true, internalDate: true }, { uid: true }) : []),
-        ...(big.length ? await this.client.fetchAll(big, { uid: true, envelope: true, internalDate: true }, { uid: true }) : []),
-      ].sort((a, b) => a.uid - b.uid);
-      const messages: MailMessage[] = [];
-      for (const m of fetched) {
-        const p: ParsedMail = m.source
-          ? await this.parse(m.source)
-          : {
-              from: m.envelope?.from?.[0],
-              subject: m.envelope?.subject,
-              messageId: m.envelope?.messageId,
-              text: 'This email was too large for Junk to save. Its content is still in your mailbox.',
-            };
-        const when = m.internalDate ? new Date(m.internalDate) : p.date ? new Date(p.date) : new Date();
-        const messageId = (p.messageId ?? '').trim();
-        messages.push({
-          ref: { folder: folder.id, uid: m.uid, uidValidity: validity, messageId },
-          after: { uidValidity: validity, lastUid: m.uid },
-          messageId: messageId || `${folder.id}:${validity}:${m.uid}`,
-          from: bareAddress(p.from?.address ?? ''),
-          fromName: p.from?.name ?? '',
-          subject: p.subject ?? '',
-          body: p.html ?? p.text ?? '',
-          bodyType: p.html ? 'html' : 'text',
-          receivedAt: isNaN(when.getTime()) ? new Date().toISOString() : when.toISOString(),
-        });
-      }
+      const messages = await this.read(folder, validity, uids);
       return { messages, more: found.length > uids.length };
+    });
+  }
+
+  /** Reads these emails (uids in the open folder), oldest first. */
+  private async read(folder: Folder, validity: string, uids: number[]): Promise<MailMessage[]> {
+    const sizes = await this.client.fetchAll(uids, { uid: true, size: true }, { uid: true });
+    const small = sizes.filter((m) => (m.size ?? 0) <= MAX_SOURCE).map((m) => m.uid);
+    const big = sizes.filter((m) => (m.size ?? 0) > MAX_SOURCE).map((m) => m.uid);
+    const fetched = [
+      ...(small.length ? await this.client.fetchAll(small, { uid: true, source: true, internalDate: true }, { uid: true }) : []),
+      ...(big.length ? await this.client.fetchAll(big, { uid: true, envelope: true, internalDate: true }, { uid: true }) : []),
+    ].sort((a, b) => a.uid - b.uid);
+    const messages: MailMessage[] = [];
+    for (const m of fetched) {
+      const p: ParsedMail = m.source
+        ? await this.parse(m.source)
+        : {
+            from: m.envelope?.from?.[0],
+            subject: m.envelope?.subject,
+            messageId: m.envelope?.messageId,
+            text: 'This email was too large for Junk to save. Its content is still in your mailbox.',
+          };
+      const when = m.internalDate ? new Date(m.internalDate) : p.date ? new Date(p.date) : new Date();
+      const messageId = (p.messageId ?? '').trim();
+      messages.push({
+        ref: { folder: folder.id, uid: m.uid, uidValidity: validity, messageId },
+        after: { uidValidity: validity, lastUid: m.uid },
+        messageId: messageId || `${folder.id}:${validity}:${m.uid}`,
+        from: bareAddress(p.from?.address ?? ''),
+        fromName: p.from?.name ?? '',
+        subject: p.subject ?? '',
+        body: p.html ?? p.text ?? '',
+        bodyType: p.html ? 'html' : 'text',
+        receivedAt: isNaN(when.getTime()) ? new Date().toISOString() : when.toISOString(),
+      });
+    }
+    return messages;
+  }
+
+  async recent(folder: Folder, limit: number): Promise<Omit<MailMessage, 'after'>[]> {
+    return this.withFolder(folder.id, async () => {
+      const box = this.client.mailbox;
+      if (!box) throw new MailError(`Couldn’t open ${folder.name}.`);
+      const all = (await this.client.search({ uid: '1:*' }, { uid: true })) || [];
+      const uids = [...all].sort((a, b) => b - a).slice(0, limit);
+      if (!uids.length) return [];
+      const read = await this.read(folder, String(box.uidValidity), uids);
+      return read.reverse().map(({ after: _after, ...m }) => m);
     });
   }
 

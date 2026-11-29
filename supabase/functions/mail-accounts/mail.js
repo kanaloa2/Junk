@@ -19,23 +19,8 @@ async function checkAccount(account, mailbox, store, opts) {
       }
       const page = await mailbox.fetchNew(folder, cursor, batch);
       for (const m of page.messages) {
-        const { ref, after, ...email } = m;
-        const r = await store.save(email, ref);
-        out.checked++;
-        if (r.action === "delete" && r.id) {
-          if (r.reason === "matched") out.caught++;
-          if (account.delete_matches && r.mailState !== "trashed" && r.mailState !== "deleted") {
-            const moved = await mailbox.trash(ref);
-            await store.moved(r.id, moved, "trashed");
-            out.trashed++;
-            try {
-              await mailbox.purge(moved);
-              await store.moved(r.id, moved, "deleted");
-              out.deleted++;
-            } catch {
-            }
-          }
-        }
+        const { after, ...message } = m;
+        await handle(account, mailbox, store, message, out);
         cursor = after;
         account.cursors[folder.id] = cursor;
         await store.saveCursor(folder.id, cursor);
@@ -46,6 +31,42 @@ async function checkAccount(account, mailbox, store, opts) {
         await store.saveCursor(folder.id, cursor);
       }
       if (!page.more || !page.messages.length) break;
+    }
+  }
+  return out;
+}
+async function handle(account, mailbox, store, message, out) {
+  const { ref, ...email } = message;
+  const r = await store.save(email, ref);
+  out.checked++;
+  if (r.action !== "delete" || !r.id) return;
+  if (r.reason === "matched") out.caught++;
+  if (!account.delete_matches || r.mailState === "trashed" || r.mailState === "deleted") return;
+  const moved = await mailbox.trash(ref);
+  await store.moved(r.id, moved, "trashed");
+  out.trashed++;
+  try {
+    await mailbox.purge(moved);
+    await store.moved(r.id, moved, "deleted");
+    out.deleted++;
+  } catch {
+  }
+}
+var RESCAN_LIMIT = 200;
+async function rescanAccount(account, mailbox, store, opts) {
+  const out = { checked: 0, caught: 0, trashed: 0, deleted: 0, more: false };
+  for (const folder of account.folders) {
+    if (opts.timeUp()) {
+      out.more = true;
+      return out;
+    }
+    const messages = await mailbox.recent(folder, opts.limit ?? RESCAN_LIMIT);
+    for (const m of messages) {
+      if (opts.timeUp()) {
+        out.more = true;
+        return out;
+      }
+      await handle(account, mailbox, store, m, out);
     }
   }
   return out;
@@ -261,6 +282,34 @@ var GraphMailbox = class {
     }
     return { messages, more: page.value.length >= limit + seen.size };
   }
+  async recent(folder, limit) {
+    const q = Object.entries({
+      $orderby: "receivedDateTime desc",
+      $top: String(Math.min(limit, 50)),
+      $select: "id,subject,receivedDateTime,internetMessageId,from,sender,body"
+    }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+    const out = [];
+    let next = `/me/mailFolders/${encodeURIComponent(folder.id)}/messages?${q}`;
+    while (next && out.length < limit) {
+      const page = await this.call(next);
+      for (const m of page.value) {
+        if (out.length >= limit) break;
+        const who = m.from?.emailAddress ?? m.sender?.emailAddress ?? {};
+        out.push({
+          ref: { folder: folder.id, id: m.id },
+          messageId: m.internetMessageId || m.id,
+          from: bareAddress(who.address ?? ""),
+          fromName: who.name ?? "",
+          subject: m.subject ?? "",
+          body: m.body?.content ?? "",
+          bodyType: m.body?.contentType === "text" ? "text" : "html",
+          receivedAt: new Date(m.receivedDateTime).toISOString()
+        });
+      }
+      next = page["@odata.nextLink"];
+    }
+    return out;
+  }
   async trash(ref) {
     const m = await this.call(`/me/messages/${encodeURIComponent(String(ref.id))}/move`, { method: "POST", body: { destinationId: "deleteditems" } });
     return { folder: "deleteditems", id: m.id };
@@ -405,36 +454,52 @@ var ImapMailbox = class {
       const found = (await this.client.search({ uid: `${last + 1}:*` }, { uid: true }) || []).filter((u) => u > last).sort((a, b) => a - b);
       const uids = found.slice(0, limit);
       if (!uids.length) return { messages: [], more: false, cursor: { uidValidity: validity, lastUid: Math.max(last, box.uidNext - 1) } };
-      const sizes = await this.client.fetchAll(uids, { uid: true, size: true }, { uid: true });
-      const small = sizes.filter((m) => (m.size ?? 0) <= MAX_SOURCE).map((m) => m.uid);
-      const big = sizes.filter((m) => (m.size ?? 0) > MAX_SOURCE).map((m) => m.uid);
-      const fetched = [
-        ...small.length ? await this.client.fetchAll(small, { uid: true, source: true, internalDate: true }, { uid: true }) : [],
-        ...big.length ? await this.client.fetchAll(big, { uid: true, envelope: true, internalDate: true }, { uid: true }) : []
-      ].sort((a, b) => a.uid - b.uid);
-      const messages = [];
-      for (const m of fetched) {
-        const p = m.source ? await this.parse(m.source) : {
-          from: m.envelope?.from?.[0],
-          subject: m.envelope?.subject,
-          messageId: m.envelope?.messageId,
-          text: "This email was too large for Junk to save. Its content is still in your mailbox."
-        };
-        const when = m.internalDate ? new Date(m.internalDate) : p.date ? new Date(p.date) : /* @__PURE__ */ new Date();
-        const messageId = (p.messageId ?? "").trim();
-        messages.push({
-          ref: { folder: folder.id, uid: m.uid, uidValidity: validity, messageId },
-          after: { uidValidity: validity, lastUid: m.uid },
-          messageId: messageId || `${folder.id}:${validity}:${m.uid}`,
-          from: bareAddress(p.from?.address ?? ""),
-          fromName: p.from?.name ?? "",
-          subject: p.subject ?? "",
-          body: p.html ?? p.text ?? "",
-          bodyType: p.html ? "html" : "text",
-          receivedAt: isNaN(when.getTime()) ? (/* @__PURE__ */ new Date()).toISOString() : when.toISOString()
-        });
-      }
+      const messages = await this.read(folder, validity, uids);
       return { messages, more: found.length > uids.length };
+    });
+  }
+  /** Reads these emails (uids in the open folder), oldest first. */
+  async read(folder, validity, uids) {
+    const sizes = await this.client.fetchAll(uids, { uid: true, size: true }, { uid: true });
+    const small = sizes.filter((m) => (m.size ?? 0) <= MAX_SOURCE).map((m) => m.uid);
+    const big = sizes.filter((m) => (m.size ?? 0) > MAX_SOURCE).map((m) => m.uid);
+    const fetched = [
+      ...small.length ? await this.client.fetchAll(small, { uid: true, source: true, internalDate: true }, { uid: true }) : [],
+      ...big.length ? await this.client.fetchAll(big, { uid: true, envelope: true, internalDate: true }, { uid: true }) : []
+    ].sort((a, b) => a.uid - b.uid);
+    const messages = [];
+    for (const m of fetched) {
+      const p = m.source ? await this.parse(m.source) : {
+        from: m.envelope?.from?.[0],
+        subject: m.envelope?.subject,
+        messageId: m.envelope?.messageId,
+        text: "This email was too large for Junk to save. Its content is still in your mailbox."
+      };
+      const when = m.internalDate ? new Date(m.internalDate) : p.date ? new Date(p.date) : /* @__PURE__ */ new Date();
+      const messageId = (p.messageId ?? "").trim();
+      messages.push({
+        ref: { folder: folder.id, uid: m.uid, uidValidity: validity, messageId },
+        after: { uidValidity: validity, lastUid: m.uid },
+        messageId: messageId || `${folder.id}:${validity}:${m.uid}`,
+        from: bareAddress(p.from?.address ?? ""),
+        fromName: p.from?.name ?? "",
+        subject: p.subject ?? "",
+        body: p.html ?? p.text ?? "",
+        bodyType: p.html ? "html" : "text",
+        receivedAt: isNaN(when.getTime()) ? (/* @__PURE__ */ new Date()).toISOString() : when.toISOString()
+      });
+    }
+    return messages;
+  }
+  async recent(folder, limit) {
+    return this.withFolder(folder.id, async () => {
+      const box = this.client.mailbox;
+      if (!box) throw new MailError(`Couldn\u2019t open ${folder.name}.`);
+      const all = await this.client.search({ uid: "1:*" }, { uid: true }) || [];
+      const uids = [...all].sort((a, b) => b - a).slice(0, limit);
+      if (!uids.length) return [];
+      const read = await this.read(folder, String(box.uidValidity), uids);
+      return read.reverse().map(({ after: _after, ...m }) => m);
     });
   }
   /** The email's uid in its folder now: by uid if the folder wasn't renumbered, else by Message-ID. */
@@ -539,6 +604,7 @@ export {
   ImapMailbox,
   MS_SCOPES,
   MailError,
+  RESCAN_LIMIT,
   authorizeUrl,
   bareAddress,
   buildMime,
@@ -547,5 +613,6 @@ export {
   errorMessage,
   friendlyImapError,
   redeemCode,
+  rescanAccount,
   restoreToInbox
 };

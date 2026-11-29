@@ -94,6 +94,27 @@ export function checkMailNow(accountId: string) {
   return call<{ busy?: boolean; checked?: number; caught?: number; trashed?: number; deleted?: number; restored?: number }>({ action: 'check', accountId });
 }
 
+export interface ScanResult {
+  /** How many accounts were checked. */
+  accounts: number;
+  checked: number;
+  caught: number;
+  deleted: number;
+  /** Accounts Junk was already checking. */
+  busy: number;
+  errors: string[];
+}
+
+/** Checks every connected account for new mail now, the same check the 5 minute one makes. */
+export function scanAllNow() {
+  return call<ScanResult>({ action: 'scan' });
+}
+
+/** Starts a check of the mail already in every account's watched folders, as when a keyword is added. Answers how many accounts. */
+export async function rescanAll(): Promise<number> {
+  return (await call<{ accounts: number }>({ action: 'scan', rescan: true })).accounts;
+}
+
 /** Moves restored emails that came from a mail account back to its inbox. */
 export function restoreFromMailbox(ids: string[]) {
   return call<{ mailbox: number; restored: number; failed: number; waiting: number; errors: string[] }>({ action: 'restore', ids });

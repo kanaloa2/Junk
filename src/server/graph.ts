@@ -196,6 +196,37 @@ export class GraphMailbox implements Mailbox {
     return { messages, more: page.value.length >= limit + seen.size };
   }
 
+  async recent(folder: Folder, limit: number): Promise<Omit<MailMessage, 'after'>[]> {
+    const q = Object.entries({
+      $orderby: 'receivedDateTime desc',
+      $top: String(Math.min(limit, 50)),
+      $select: 'id,subject,receivedDateTime,internetMessageId,from,sender,body',
+    })
+      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+      .join('&');
+    const out: Omit<MailMessage, 'after'>[] = [];
+    let next: string | undefined = `/me/mailFolders/${encodeURIComponent(folder.id)}/messages?${q}`;
+    while (next && out.length < limit) {
+      const page: { value: GraphMessage[]; '@odata.nextLink'?: string } = await this.call(next);
+      for (const m of page.value) {
+        if (out.length >= limit) break;
+        const who = m.from?.emailAddress ?? m.sender?.emailAddress ?? {};
+        out.push({
+          ref: { folder: folder.id, id: m.id },
+          messageId: m.internetMessageId || m.id,
+          from: bareAddress(who.address ?? ''),
+          fromName: who.name ?? '',
+          subject: m.subject ?? '',
+          body: m.body?.content ?? '',
+          bodyType: m.body?.contentType === 'text' ? 'text' : 'html',
+          receivedAt: new Date(m.receivedDateTime).toISOString(),
+        });
+      }
+      next = page['@odata.nextLink'];
+    }
+    return out;
+  }
+
   async trash(ref: Ref): Promise<Ref> {
     const m = await this.call<{ id: string }>(`/me/messages/${encodeURIComponent(String(ref.id))}/move`, { method: 'POST', body: { destinationId: 'deleteditems' } });
     return { folder: 'deleteditems', id: m.id };

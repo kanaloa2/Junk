@@ -28,12 +28,14 @@ import {
   errorMessage,
   friendlyImapError,
   redeemCode,
+  rescanAccount,
   restoreToInbox,
   type Account,
   type Cursor,
   type Folder,
   type ImapClient,
   type Mailbox,
+  type MailStore,
   type Ref,
   type RestoreRow,
 } from './mail.js';
@@ -248,7 +250,7 @@ interface RunResult {
 /**
  * One account's run: restores waiting for it first, then (unless only restoring) its watched folders.
  */
-async function runAccount(id: string, opts: { deadline: number; restoreOnly?: boolean; restoreIds?: string[] }): Promise<RunResult> {
+async function runAccount(id: string, opts: { deadline: number; restoreOnly?: boolean; restoreIds?: string[]; rescan?: boolean }): Promise<RunResult> {
   const a = await claim(id);
   if (!a) return { busy: true };
   const out: RunResult = {};
@@ -265,29 +267,28 @@ async function runAccount(id: string, opts: { deadline: number; restoreOnly?: bo
     }
     if (checking) {
       a.cursors = a.cursors ?? {};
-      const r = await checkAccount(
-        a,
-        mailbox,
-        {
-          async save(email, ref) {
-            const { data, error } = await db.rpc('junk_mail_save', { p_account: a.id, p_email: email, p_ref: ref });
-            if (error) throw error;
-            return data as { action: 'delete' | 'keep'; reason: string; id?: string; mailState?: string };
-          },
-          async moved(emailId, ref, state) {
-            const { error } = await db.from('junk_emails').update({ mail_ref: ref, mail_state: state, updated_at: new Date().toISOString() }).eq('id', emailId);
-            if (error) throw error;
-          },
-          async saveCursor() {
-            await patchAccount(a.id, { cursors: a.cursors });
-          },
+      const store: MailStore = {
+        async save(email, ref) {
+          const { data, error } = await db.rpc('junk_mail_save', { p_account: a.id, p_email: email, p_ref: ref });
+          if (error) throw error;
+          return data as { action: 'delete' | 'keep'; reason: string; id?: string; mailState?: string };
         },
-        { timeUp: () => Date.now() > opts.deadline },
-      );
+        async moved(emailId, ref, state) {
+          const { error } = await db.from('junk_emails').update({ mail_ref: ref, mail_state: state, updated_at: new Date().toISOString() }).eq('id', emailId);
+          if (error) throw error;
+        },
+        async saveCursor() {
+          await patchAccount(a.id, { cursors: a.cursors });
+        },
+      };
+      const timeUp = () => Date.now() > opts.deadline;
+      // A full scan looks at mail already in the folders (as for a new keyword); otherwise only new mail.
+      const r = opts.rescan ? await rescanAccount(a, mailbox, store, { timeUp }) : await checkAccount(a, mailbox, store, { timeUp });
       Object.assign(out, r);
       await patchAccount(a.id, {
         last_checked_at: new Date().toISOString(),
-        checked_count: a.checked_count + r.checked,
+        // A full scan looks at mail that was already counted, so it doesn't add to the checked count.
+        checked_count: a.checked_count + (opts.rescan ? 0 : r.checked),
         caught_count: a.caught_count + r.caught,
         status: 'ok',
         last_error: null,
@@ -304,6 +305,25 @@ async function runAccount(id: string, opts: { deadline: number; restoreOnly?: bo
     await mailbox?.close().catch(() => {});
     await db.from('junk_mail_accounts').update({ checking_until: null }).eq('id', a.id);
   }
+}
+
+/** Scans these accounts one after another. An account another run is checking is tried again shortly. */
+async function scanAll(ids: string[], rescan: boolean) {
+  const deadline = Date.now() + (rescan ? RUN_MS : 45_000);
+  const total = { checked: 0, caught: 0, deleted: 0, busy: 0, errors: [] as string[] };
+  for (const id of ids) {
+    let r = await runAccount(id, { deadline, rescan });
+    for (let i = 0; r.busy && rescan && i < 6 && Date.now() + 15_000 < deadline; i++) {
+      await new Promise((ok) => setTimeout(ok, 10_000));
+      r = await runAccount(id, { deadline, rescan });
+    }
+    if (r.busy) total.busy++;
+    total.checked += r.checked ?? 0;
+    total.caught += r.caught ?? 0;
+    total.deleted += r.trashed ?? 0;
+    if (r.error) total.errors.push(r.error);
+  }
+  return total;
 }
 
 async function kick(action: string, extra: Json = {}) {
@@ -597,6 +617,20 @@ Deno.serve(async (req) => {
         if (r.busy) return reply({ ok: true, busy: true });
         if (r.error) return reply({ ok: false, error: r.error });
         return reply({ ok: true, ...r });
+      }
+
+      case 'scan': {
+        // Scan now (new mail in every account), or with rescan, the mail already in the watched folders,
+        // as when a keyword is added. A rescan runs in the background and answers straight away.
+        const rescan = body.rescan === true;
+        const { data: accs, error } = await db.from('junk_mail_accounts').select('id,folders,enabled,status').eq('user_id', userId);
+        if (error) throw error;
+        const ids = (accs ?? []).filter((x) => x.enabled && Array.isArray(x.folders) && x.folders.length > 0 && x.status !== 'signin').map((x) => x.id as string);
+        if (rescan) {
+          if (ids.length) EdgeRuntime.waitUntil(scanAll(ids, true));
+          return reply({ ok: true, accounts: ids.length, started: ids.length > 0 });
+        }
+        return reply({ ok: true, accounts: ids.length, ...(await scanAll(ids, false)) });
       }
 
       case 'restore': {

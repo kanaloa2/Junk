@@ -35,6 +35,8 @@ export interface Mailbox {
   start(folder: Folder): Promise<Cursor>;
   /** Mail that arrived after the cursor, oldest first. more is true when there may be more. */
   fetchNew(folder: Folder, cursor: Cursor, limit: number): Promise<{ messages: MailMessage[]; more: boolean; cursor?: Cursor }>;
+  /** The newest mail in the folder now, newest first, up to limit. */
+  recent(folder: Folder, limit: number): Promise<Omit<MailMessage, 'after'>[]>;
   trash(ref: Ref): Promise<Ref>;
   /** Deletes an email that's in the trash for good. */
   purge(ref: Ref): Promise<void>;
@@ -120,24 +122,8 @@ export async function checkAccount(
       }
       const page = await mailbox.fetchNew(folder, cursor, batch);
       for (const m of page.messages) {
-        const { ref, after, ...email } = m;
-        const r = await store.save(email, ref);
-        out.checked++;
-        if (r.action === 'delete' && r.id) {
-          if (r.reason === 'matched') out.caught++;
-          if (account.delete_matches && r.mailState !== 'trashed' && r.mailState !== 'deleted') {
-            const moved = await mailbox.trash(ref);
-            await store.moved(r.id, moved, 'trashed');
-            out.trashed++;
-            try {
-              await mailbox.purge(moved);
-              await store.moved(r.id, moved, 'deleted');
-              out.deleted++;
-            } catch {
-              // Left in the trash, where Restore can still move it back.
-            }
-          }
-        }
+        const { after, ...message } = m;
+        await handle(account, mailbox, store, message, out);
         cursor = after;
         account.cursors[folder.id] = cursor;
         await store.saveCursor(folder.id, cursor);
@@ -148,6 +134,58 @@ export async function checkAccount(
         await store.saveCursor(folder.id, cursor);
       }
       if (!page.more || !page.messages.length) break;
+    }
+  }
+  return out;
+}
+
+/** Saves one email if it matches, and with delete_matches on deletes the original, trash included. */
+async function handle(account: Account, mailbox: Mailbox, store: MailStore, message: Omit<MailMessage, 'after'>, out: CheckResult) {
+  const { ref, ...email } = message;
+  const r = await store.save(email, ref);
+  out.checked++;
+  if (r.action !== 'delete' || !r.id) return;
+  if (r.reason === 'matched') out.caught++;
+  if (!account.delete_matches || r.mailState === 'trashed' || r.mailState === 'deleted') return;
+  const moved = await mailbox.trash(ref);
+  await store.moved(r.id, moved, 'trashed');
+  out.trashed++;
+  try {
+    await mailbox.purge(moved);
+    await store.moved(r.id, moved, 'deleted');
+    out.deleted++;
+  } catch {
+    // Left in the trash, where Restore can still move it back.
+  }
+}
+
+/** How many of the newest emails in each watched folder a full scan looks at. */
+export const RESCAN_LIMIT = 200;
+
+/**
+ * Checks the mail already in each watched folder (the newest RESCAN_LIMIT), as when a keyword is
+ * added. The same rules as checkAccount; mail Junk already saved isn't saved again, and the folders'
+ * cursors don't move, so the regular check carries on where it was.
+ */
+export async function rescanAccount(
+  account: Account,
+  mailbox: Mailbox,
+  store: MailStore,
+  opts: { timeUp: () => boolean; limit?: number },
+): Promise<CheckResult> {
+  const out: CheckResult = { checked: 0, caught: 0, trashed: 0, deleted: 0, more: false };
+  for (const folder of account.folders) {
+    if (opts.timeUp()) {
+      out.more = true;
+      return out;
+    }
+    const messages = await mailbox.recent(folder, opts.limit ?? RESCAN_LIMIT);
+    for (const m of messages) {
+      if (opts.timeUp()) {
+        out.more = true;
+        return out;
+      }
+      await handle(account, mailbox, store, m, out);
     }
   }
   return out;
