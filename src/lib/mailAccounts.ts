@@ -5,6 +5,8 @@ export interface MailAccount {
   id: string;
   kind: 'outlook' | 'gmail' | 'icloud' | 'imap';
   address: string;
+  /** Other addresses this mailbox gets mail for. Restores of mail sent to them go through it. */
+  aliases: string[];
   imap_host: string | null;
   imap_port: number | null;
   folders: MailFolder[];
@@ -55,7 +57,7 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 export async function listMailAccounts(): Promise<MailAccount[]> {
   const { data, error } = await supabase
     .from('junk_mail_accounts')
-    .select('id,kind,address,imap_host,imap_port,folders,delete_matches,enabled,status,last_error,last_checked_at,checked_count,caught_count,created_at')
+    .select('id,kind,address,aliases,imap_host,imap_port,folders,delete_matches,enabled,status,last_error,last_checked_at,checked_count,caught_count,created_at')
     .order('created_at');
   if (error) throw error;
   return (data ?? []) as MailAccount[];
@@ -78,7 +80,7 @@ export async function mailFolders(accountId: string): Promise<MailFolder[]> {
   return (await call<{ folders: MailFolder[] }>({ action: 'folders', accountId })).folders;
 }
 
-export function updateMailAccount(accountId: string, patch: { folders?: MailFolder[]; deleteMatches?: boolean; enabled?: boolean }) {
+export function updateMailAccount(accountId: string, patch: { folders?: MailFolder[]; deleteMatches?: boolean; enabled?: boolean; aliases?: string[] }) {
   return call<{ ok: true }>({ action: 'update', accountId, ...patch });
 }
 

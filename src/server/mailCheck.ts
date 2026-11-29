@@ -268,6 +268,20 @@ export function bareAddress(s: string): string {
   return (m ? m[1] : s).trim().toLowerCase();
 }
 
+/**
+ * A mail account's other addresses: valid, lowercased, without its own address or repeats, 10 at most.
+ * Restores of mail sent to any of them go through that account.
+ */
+export function cleanAliases(list: unknown, own: string): string[] {
+  const raw = Array.isArray(list) ? list : String(list ?? '').split(/[\s,;]+/);
+  const out: string[] = [];
+  for (const x of raw) {
+    const a = bareAddress(String(x ?? ''));
+    if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a) && a.length <= 320 && a !== own.toLowerCase() && !out.includes(a)) out.push(a);
+  }
+  return out.slice(0, 10);
+}
+
 const JUNK_NAMES = /^(junk|junk e-?mail|junk mail|spam|bulk mail|\[gmail\]\/spam)$/i;
 
 /** The folder to watch by default: the junk or spam folder. */

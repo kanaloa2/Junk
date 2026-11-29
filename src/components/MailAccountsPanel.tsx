@@ -193,6 +193,7 @@ function AccountRow(props: {
   const { account: a, busy, act } = props;
   const toast = useToast();
   const [pwOpen, setPwOpen] = useState(false);
+  const [aliasOpen, setAliasOpen] = useState(false);
   const mine = (what: string) => busy === `${what}-${a.id}`;
   const watched = a.folders.map((f) => f.name).join(', ');
 
@@ -217,6 +218,13 @@ function AccountRow(props: {
         <strong>Watching:</strong> {watched || 'no folders yet'}{' '}
         <button className="link-btn" disabled={!!busy} onClick={props.onFolders}>
           {mine('folders') ? 'Loading…' : 'Change'}
+        </button>
+      </p>
+
+      <p className="small">
+        <strong>Also gets mail for:</strong> {a.aliases?.length ? a.aliases.join(', ') : 'no other addresses'}{' '}
+        <button className="link-btn" disabled={!!busy} onClick={() => setAliasOpen(true)}>
+          Change
         </button>
       </p>
 
@@ -295,6 +303,18 @@ function AccountRow(props: {
           Remove
         </button>
       </div>
+
+      {aliasOpen && (
+        <AliasesModal
+          account={a}
+          onClose={() => setAliasOpen(false)}
+          onSaved={async (n) => {
+            setAliasOpen(false);
+            await props.onChanged();
+            toast(n ? `Saved. Restores of mail sent to ${n === 1 ? 'that address' : 'those addresses'} now go through ${a.address}.` : 'Saved.');
+          }}
+        />
+      )}
 
       <PasswordModal
         open={pwOpen}
@@ -454,6 +474,72 @@ function PasswordModal({ open, account, onClose, onSaved }: { open: boolean; acc
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? 'Checking…' : 'Save'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** The other addresses a mailbox gets mail for, such as an Outlook.com account's live.com alias. */
+function AliasesModal({ account, onClose, onSaved }: { account: MailAccount; onClose: () => void; onSaved: (n: number) => void }) {
+  const [text, setText] = useState(() => (account.aliases ?? []).join('\n'));
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal open title={`Other addresses for ${account.address}`} onClose={onClose}>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const list = text
+            .split(/[\s,;]+/)
+            .map((x) => x.trim().toLowerCase())
+            .filter(Boolean);
+          const bad = list.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+          if (bad) {
+            setError(`“${bad}” isn’t an email address.`);
+            return;
+          }
+          setBusy(true);
+          setError('');
+          try {
+            await updateMailAccount(account.id, { aliases: list });
+            onSaved(list.filter((x) => x !== account.address).length);
+          } catch (err) {
+            setError((err as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <p className="small muted">If this mailbox also gets mail sent to other addresses (an alias), list them here, one per line. Junk restores mail sent to them through this account.</p>
+        <div className="field">
+          <label className="label" htmlFor={`aliases-${account.id}`}>
+            Other addresses
+          </label>
+          <textarea
+            id={`aliases-${account.id}`}
+            rows={3}
+            inputMode="email"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="name@live.com"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+        </div>
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Save'}
           </button>
         </div>
       </form>
