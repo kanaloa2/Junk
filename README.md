@@ -31,6 +31,17 @@ Settings, Dataverse imports the junk emails, keywords and whitelist the old flow
 
 Uses the Entra app `18c75187-3491-4b70-9a49-36d936b97b4a`. Its single-page application redirect URIs are `https://junk.cjbrowning7.workers.dev/auth-redirect.html` and `https://kanaloa2.github.io/Junk/auth-redirect.html`.
 
+### Running the import on the server
+
+Settings, Dataverse, Run on the server starts the import (or a sync) as a job in the `dataverse-import` Supabase edge function, so it keeps going with Junk closed or the phone locked. Each run works for about 90 seconds and saves after every page of emails, then starts the next run. A database schedule (`junk-import-restart`, every 2 minutes) restarts a job whose run was lost. When a job ends, every device that turned on notifications gets a web push (on iPhone, Junk has to be added to the Home Screen first).
+
+The server reads Dataverse as Junk's Entra app, not as you, so it needs:
+
+1. A client secret on Junk's Entra app, saved as the edge function secret `DATAVERSE_CLIENT_SECRET`.
+2. Junk's app added to the Dataverse environment as an application user, with a security role that can read the junk email, keyword and whitelist tables.
+
+The function bundles the shared import code: after changing `src/server/importJob.ts` or what it uses, run `npm run build:function` and redeploy the function.
+
 ## Development
 
 ```

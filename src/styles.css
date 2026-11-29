@@ -1550,6 +1550,28 @@ input[type='password'] {
 .dv-table-list .toggle {
   align-items: flex-start;
 }
+.dv-server {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.dv-server h3,
+.dv-server p,
+.dv-server ol {
+  margin: 0;
+}
+.dv-server ol {
+  padding-left: 1.2rem;
+}
+.dv-server .row-actions {
+  justify-content: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+}
 .dv-preview {
   margin-top: 1rem;
   padding: 1rem;

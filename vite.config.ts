@@ -22,6 +22,8 @@ export default defineConfig({
       workbox: {
         // The sign-in popup must load the real redirect page, and /api calls must reach the worker.
         navigateFallbackDenylist: [/auth-redirect\.html/, /^\/api\//],
+        // Shows the notification the server import sends when it finishes.
+        importScripts: ['push-sw.js'],
       },
       manifest: {
         name: 'Junk',

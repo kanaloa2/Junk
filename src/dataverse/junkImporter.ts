@@ -257,7 +257,8 @@ export interface Source {
   whitelist: Json[];
 }
 
-async function readTable(c: DataverseConfig, meta: TableMeta, columns: string[], deps: DvDeps, since?: string, expand?: string, onPage?: (rowsSoFar: number) => void): Promise<Json[]> {
+/** The Web API query for a mapped table: its columns, active rows only, and with `since` only rows changed after it. */
+export function tableQuery(meta: TableMeta, columns: string[], since?: string, expand?: string): string {
   const props = new Set([meta.primaryId, meta.primaryName, ...columns.filter(Boolean).map((col) => propFor(meta, col))]);
   const has = (n: string) => meta.columns.some((col) => col.name === n);
   if (has('createdon')) props.add('createdon');
@@ -268,7 +269,18 @@ async function readTable(c: DataverseConfig, meta: TableMeta, columns: string[],
   const parts = [`$select=${[...props].filter(Boolean).join(',')}`];
   if (filters.length) parts.push(`$filter=${filters.join(' and ')}`);
   if (expand) parts.push(`$expand=${expand}`);
-  return dvGetAll(c, `${meta.entitySet}?${parts.join('&')}`, deps, onPage);
+  return `${meta.entitySet}?${parts.join('&')}`;
+}
+
+/** The query for the email table, including its many-to-many keyword link if there is one. */
+export function emailQuery(m: Mapping, metas: Metas, since?: string): string | null {
+  if (!metas.email) return null;
+  const expand = m.keywordLink && metas.keyword ? `${m.keywordLink}($select=${metas.keyword.primaryId},${metas.keyword.primaryName})` : undefined;
+  return tableQuery(metas.email, Object.values(m.email) as string[], since, expand);
+}
+
+async function readTable(c: DataverseConfig, meta: TableMeta, columns: string[], deps: DvDeps, since?: string, expand?: string, onPage?: (rowsSoFar: number) => void): Promise<Json[]> {
+  return dvGetAll(c, tableQuery(meta, columns, since, expand), deps, onPage);
 }
 
 /**
@@ -290,10 +302,7 @@ export async function fetchSource(c: DataverseConfig, m: Mapping, metas: Metas, 
   if (metas.email) {
     const reading = opts.since ? 'Reading new and changed emails…' : 'Reading emails…';
     say(reading);
-    const expand = m.keywordLink && metas.keyword ? `${m.keywordLink}($select=${metas.keyword.primaryId},${metas.keyword.primaryName})` : undefined;
-    out.emails = await readTable(c, metas.email, Object.values(m.email) as string[], deps, opts.since, expand, (n) =>
-      say(`${reading} ${n.toLocaleString()} so far`),
-    );
+    out.emails = await dvGetAll(c, emailQuery(m, metas, opts.since)!, deps, (n) => say(`${reading} ${n.toLocaleString()} so far`));
   }
   return out;
 }

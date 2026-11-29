@@ -30,6 +30,7 @@ import { fetchAccountSettings, reconcileSettings, saveAccountSettings } from './
 import { saveReport } from './report';
 import { supabaseStore } from './store';
 import { longWhen, plural } from '../lib/format';
+import { ServerImport } from './ServerImport';
 
 const MAPPING_KEY = 'junk.dataverse.mapping';
 const SYNC_KEY = 'junk.dataverse.lastSyncAt';
@@ -444,6 +445,32 @@ export function DataversePanel() {
             )}
           </div>
         </>
+      )}
+
+      {account && !editing && mapping.emailTable && (
+        <ServerImport
+          config={config}
+          mapping={mapping}
+          lastSyncAt={lastSyncAt}
+          syncSince={lastSyncAt ? new Date(new Date(lastSyncAt).getTime() - SYNC_MARGIN_MS).toISOString() : undefined}
+          disabled={!!busy}
+          getMetas={async () => {
+            if (metas.email) {
+              persist(mapping);
+              return { mapping, metas };
+            }
+            const loaded = await chooseTables();
+            if (loaded) persist(loaded.mapping);
+            return loaded;
+          }}
+          onFinished={(job) => {
+            if (lastSyncAt && new Date(job.read_at).getTime() <= new Date(lastSyncAt).getTime()) return;
+            const at = new Date(job.read_at).toISOString();
+            storeLastSync(at);
+            setLastSyncAt(at);
+            persist(mapping, at);
+          }}
+        />
       )}
 
       {busy && (
