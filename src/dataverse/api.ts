@@ -62,6 +62,13 @@ export async function dvGetAll(c: DataverseConfig, path: string, deps: DvDeps = 
   return rows;
 }
 
+/** Fetches one page of a query: its rows and the link to the next page, if there is one. */
+export async function dvGetPage(c: DataverseConfig, pathOrUrl: string, deps: DvDeps = {}, pageSize = 500): Promise<{ rows: Json[]; next?: string }> {
+  const res = await dvRequest(c, pathOrUrl, deps, 'application/json', `${ANNOTATIONS},odata.maxpagesize=${pageSize}`);
+  const page = (await res.json()) as { value?: Json[]; '@odata.nextLink'?: string };
+  return { rows: page.value ?? [], next: page['@odata.nextLink'] };
+}
+
 /** Downloads a file/image column; null if the record has none. */
 export async function dvGetBlob(c: DataverseConfig, path: string, deps: DvDeps = {}): Promise<Blob | null> {
   try {
