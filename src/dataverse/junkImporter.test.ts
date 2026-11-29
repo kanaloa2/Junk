@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyPlan, buildPlan, guessColumns, guessTables, type Mapping, type Metas, type Store, type TableMeta } from './junkImporter';
+import { applyPlan, buildPlan, tableQuery, guessColumns, guessTables, type Mapping, type Metas, type Store, type TableMeta } from './junkImporter';
 import type { TableInfo } from './api';
 
 const t = (logicalName: string, displayName: string): TableInfo => ({ logicalName, displayName, entitySet: `${logicalName}s` }) as TableInfo;
@@ -103,5 +103,18 @@ describe('applyPlan', () => {
     expect(calls.keywords[0]).toMatchObject({ id: 'kw-old', keyword: 'casino', dataverse_id: 'k1' });
     expect(calls.links).toEqual([{ email_id: plan.emails[0].id, keyword_id: 'kw-old' }]);
     expect(calls.emails[0]).not.toHaveProperty('status');
+  });
+});
+
+describe('tableQuery', () => {
+  it('sends the since time as UTC with a Z, whatever offset it came with', () => {
+    const q = tableQuery(emailMeta, [], '2026-11-29T17:47:57.771+00:00');
+    expect(q).toContain('modifiedon gt 2026-11-29T17:47:57.771Z');
+    expect(q).not.toContain('+');
+    expect(tableQuery(emailMeta, [], '2026-11-29T10:47:57-07:00')).toContain('modifiedon gt 2026-11-29T17:47:57.000Z');
+  });
+
+  it('leaves out a since time it cannot read', () => {
+    expect(tableQuery(emailMeta, [], 'not a date')).not.toContain('modifiedon gt');
   });
 });

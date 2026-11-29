@@ -118,7 +118,8 @@ function tableQuery(meta, columns, since, expand) {
   if (has("modifiedon")) props.add("modifiedon");
   const filters = [];
   if (has("statecode")) filters.push("statecode eq 0");
-  if (since && has("modifiedon")) filters.push(`modifiedon gt ${since}`);
+  const sinceUtc = since && !isNaN(Date.parse(since)) ? new Date(since).toISOString() : "";
+  if (sinceUtc && has("modifiedon")) filters.push(`modifiedon gt ${sinceUtc}`);
   const parts = [`$select=${[...props].filter(Boolean).join(",")}`];
   if (filters.length) parts.push(`$filter=${filters.join(" and ")}`);
   if (expand) parts.push(`$expand=${expand}`);
