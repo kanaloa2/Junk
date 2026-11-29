@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isWhitelisted, matchKeywords, normalizeAddress, parseSender, whitelistEntry } from './mail';
-import { ilikeTerm } from './repo';
+import { likePattern, orTerm } from './repo';
 import { bodyDoc } from '../pages/EmailPage';
 
 describe('mail helpers', () => {
@@ -22,8 +22,10 @@ describe('mail helpers', () => {
     expect(whitelistEntry('Bob <Bob@Shop.com>')).toBe('bob@shop.com');
     expect(whitelistEntry('nonsense')).toBe('');
   });
-  it('quotes search terms for the database filter', () => {
-    expect(ilikeTerm('50% off, "now"')).toBe('"%50\\% off, \\"now\\"%"');
+  it('makes a contains pattern that takes wildcards literally', () => {
+    expect(likePattern('50%_off')).toBe('%50\\%\\_off%');
+    expect(likePattern('sinatra')).toBe('%sinatra%');
+    expect(orTerm('a"b')).toBe('"%a\\"b%"');
   });
   it('blocks remote images unless asked', () => {
     expect(bodyDoc({ body: '<img src="https://t.co/x.gif">', body_type: 'html' }, false)).toContain("img-src data:;");
