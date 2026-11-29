@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { listAccounts, listEmails, listKeywords, requestRestore, type EmailFilter, type EmailRow, type Keyword } from '../lib/repo';
+import { mailboxLabel, plural, shiftDays, shortWhen, ymd } from '../lib/format';
+import { StatusPill } from '../components/ui';
+import { useToast } from '../components/Toast';
+import { canSync } from '../dataverse/DataversePanel';
+import { supabase } from '../supabase';
+
+const PAGE = 50;
+
+const PRESETS: [string, () => [string, string]][] = [
+  ['Today', () => [ymd(), ymd()]],
+  ['7 days', () => [shiftDays(-6), ymd()]],
+  ['30 days', () => [shiftDays(-29), ymd()]],
+  ['This year', () => [`${ymd().slice(0, 4)}-01-01`, ymd()]],
+];
+
+const STATUSES: [string, string][] = [
+  ['junk', 'Junk'],
+  ['restoring', 'Restoring'],
+  ['restored', 'Restored'],
+  ['all', 'All'],
+];
+
+/** Every saved junk email, with filters by mailbox, keyword, time and search, and restore. */
+export function EmailsPage() {
+  const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const f: EmailFilter = {
+    q: params.get('q') ?? '',
+    account: params.get('account') ?? '',
+    keyword: params.get('kw') ?? '',
+    from: params.get('from') ?? '',
+    to: params.get('to') ?? '',
+    status: params.get('status') ?? 'junk',
+  };
+  const [search, setSearch] = useState(f.q);
+  const [rows, setRows] = useState<EmailRow[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState('');
+  const [accounts, setAccounts] = useState<{ account: string; emails: number }[]>([]);
+  const [keywords, setKeywords] = useState<Keyword[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [syncable, setSyncable] = useState(false);
+  const key = params.toString();
+  const latest = useRef(key);
+
+  const set = (k: string, v: string) => {
+    const p = new URLSearchParams(params);
+    if (v) p.set(k, v);
+    else p.delete(k);
+    if (k === 'status' && v === 'junk') p.delete('status');
+    setParams(p, { replace: true });
+  };
+
+  const load = useCallback(
+    async (offset = 0) => {
+      const mine = key;
+      latest.current = key;
+      try {
+        const r = await listEmails(f, offset, PAGE);
+        if (latest.current !== mine) return;
+        setRows((old) => (offset && old ? [...old, ...r.rows.filter((x) => !old.some((o) => o.id === x.id))] : r.rows));
+        setTotal(r.total);
+        setError('');
+      } catch (e) {
+        if (latest.current === mine) setError(`Couldn’t load emails: ${(e as Error).message}`);
+      }
+    },
+    [key],
+  );
+
+  const loadSide = useCallback(() => {
+    listAccounts().then(setAccounts, () => {});
+    listKeywords().then(setKeywords, () => {});
+  }, []);
+
+  useEffect(() => {
+    setSelected(new Set());
+    void load(0);
+  }, [load]);
+
+  useEffect(() => {
+    loadSide();
+    canSync().then(setSyncable);
+  }, [loadSide]);
+
+  // Debounce typing into the search box.
+  useEffect(() => {
+    if (search === f.q) return;
+    const t = setTimeout(() => set('q', search.trim() ? search : ''), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // New mail from the flow, or a restore finishing, shows up without a reload.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void load(0);
+        loadSide();
+      }, 800);
+    };
+    const channel = supabase
+      .channel('junk-emails')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'junk_emails' }, refresh)
+      .subscribe();
+    const onVisible = () => document.visibilityState === 'visible' && refresh();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      if (timer) clearTimeout(timer);
+      void supabase.removeChannel(channel);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [load, loadSide]);
+
+  const kwById = useMemo(() => new Map(keywords.map((k) => [k.id, k.keyword])), [keywords]);
+  const sortedKeywords = useMemo(() => [...keywords].sort((a, b) => a.keyword.localeCompare(b.keyword)), [keywords]);
+  const restorable = (rows ?? []).filter((r) => r.status === 'junk' || r.status === 'failed');
+  const allPicked = restorable.length > 0 && restorable.every((r) => selected.has(r.id));
+  const active = (f.account ? 1 : 0) + (f.keyword ? 1 : 0) + (f.from || f.to ? 1 : 0) + (f.status !== 'junk' ? 1 : 0);
+
+  function toggle(id: string) {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+  }
+
+  async function restore() {
+    const ids = [...selected];
+    const picked = (rows ?? []).filter((r) => selected.has(r.id));
+    const senders = [...new Set(picked.map((r) => r.sender).filter(Boolean))];
+    const msg =
+      `Restore ${plural(ids.length, 'email')}?\n\n` +
+      `Your restore flow will send ${ids.length === 1 ? 'it' : 'them'} back to ${ids.length === 1 ? 'its mailbox' : 'their mailboxes'}, and ` +
+      (senders.length ? `${senders.slice(0, 5).join(', ')}${senders.length > 5 ? ` and ${senders.length - 5} more` : ''} will be added to the whitelist.` : 'the senders will be added to the whitelist.');
+    if (!confirm(msg)) return;
+    setBusy(true);
+    try {
+      const r = await requestRestore(ids);
+      setSelected(new Set());
+      toast(`${plural(r.queued, 'email')} queued to restore.${r.whitelisted.length ? ` Whitelisted ${plural(r.whitelisted.length, 'sender')}.` : ''}`);
+      await load(0);
+      loadSide();
+    } catch (e) {
+      setError(`Couldn’t restore: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="page">
+      <div className="section-header">
+        <h1 className="page-title">Junk</h1>
+        {syncable && (
+          <Link className="btn btn-small btn-ghost" to="/settings?sync=1">
+            Sync with Dataverse
+          </Link>
+        )}
+      </div>
+      <div className="search-bar">
+        <input type="search" placeholder="Search sender, subject or text" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search emails" enterKeyHint="search" />
+      </div>
+
+      <div className="filters">
+        {accounts.length > 0 && (
+          <div className="chips chips-scroll" role="group" aria-label="Mailbox">
+            <button className={`chip${!f.account ? ' on' : ''}`} aria-pressed={!f.account} onClick={() => set('account', '')}>
+              All mailboxes
+            </button>
+            {accounts.map((a) => (
+              <button key={a.account} className={`chip${f.account === a.account ? ' on' : ''}`} aria-pressed={f.account === a.account} onClick={() => set('account', f.account === a.account ? '' : a.account)} title={a.account}>
+                {mailboxLabel(a.account)}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="chips chips-scroll" role="group" aria-label="Status">
+          {STATUSES.map(([v, label]) => (
+            <button key={v} className={`chip${f.status === v ? ' on' : ''}`} aria-pressed={f.status === v} onClick={() => set('status', v)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="filter-row">
+          <label className="filter-kw">
+            <span className="label">Keyword</span>
+            <select value={f.keyword} onChange={(e) => set('kw', e.target.value)}>
+              <option value="">Any keyword</option>
+              {sortedKeywords.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.keyword} ({k.email_count})
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="date-filter">
+          <label>
+            <span className="label">From</span>
+            <input type="date" value={f.from} onChange={(e) => set('from', e.target.value)} />
+          </label>
+          <label>
+            <span className="label">To</span>
+            <input type="date" value={f.to} onChange={(e) => set('to', e.target.value)} />
+          </label>
+          <div className="chips">
+            {PRESETS.map(([label, range]) => (
+              <button
+                key={label}
+                className="chip"
+                onClick={() => {
+                  const [a, b] = range();
+                  const p = new URLSearchParams(params);
+                  p.set('from', a);
+                  p.set('to', b);
+                  setParams(p, { replace: true });
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {(active > 0 || f.q) && (
+          <button
+            className="link-btn"
+            onClick={() => {
+              setSearch('');
+              setParams(new URLSearchParams(), { replace: true });
+            }}
+          >
+            Clear search and filters
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {rows && (
+        <div className="result-bar">
+          <p className="result-count">{plural(total, 'email')}</p>
+          {restorable.length > 0 && (
+            <label className="toggle small">
+              <input type="checkbox" checked={allPicked} onChange={() => setSelected(allPicked ? new Set() : new Set(restorable.map((r) => r.id)))} />
+              Select all shown
+            </label>
+          )}
+        </div>
+      )}
+
+      {rows === null && !error && <p className="muted center">Loading…</p>}
+      {rows && rows.length === 0 && <p className="muted center">{active || f.q ? 'Nothing matches.' : 'No junk emails yet. They’ll show here once your flow sends them, or after you import from Dataverse in Settings.'}</p>}
+
+      <ul className="mail-list">
+        {(rows ?? []).map((r) => {
+          const canPick = r.status === 'junk' || r.status === 'failed';
+          return (
+            <li key={r.id} className={`mail-row${selected.has(r.id) ? ' picked' : ''}`}>
+              <label className="mail-check" aria-label={`Select ${r.subject || 'email'}`}>
+                <input type="checkbox" disabled={!canPick} checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
+              </label>
+              <Link to={`/email/${r.id}`} className="mail-link">
+                <span className="mail-top">
+                  <span className="mail-from">{r.sender_name || r.sender || 'Unknown sender'}</span>
+                  <span className="mail-when">{shortWhen(r.received_at)}</span>
+                </span>
+                <span className="mail-subject">{r.subject || '(no subject)'}</span>
+                <span className="mail-meta">
+                  {!f.account && accounts.length > 1 && <span className="mail-box">{mailboxLabel(r.account)}</span>}
+                  {r.keywordIds.slice(0, 3).map((id) => (
+                    <span key={id} className="kw-tag">
+                      {kwById.get(id) ?? '…'}
+                    </span>
+                  ))}
+                  {r.keywordIds.length > 3 && <span className="muted small">+{r.keywordIds.length - 3}</span>}
+                  <StatusPill status={r.status} />
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+
+      {rows && rows.length < total && (
+        <p className="center">
+          <button
+            className="btn btn-secondary"
+            disabled={loadingMore}
+            onClick={async () => {
+              setLoadingMore(true);
+              await load(rows.length);
+              setLoadingMore(false);
+            }}
+          >
+            {loadingMore ? 'Loading…' : `Show more (${(total - rows.length).toLocaleString()} left)`}
+          </button>
+        </p>
+      )}
+
+      {selected.size > 0 && (
+        <div className="select-bar" role="region" aria-label="Selected emails">
+          <span>{plural(selected.size, 'selected', 'selected')}</span>
+          <button className="btn btn-ghost btn-small" onClick={() => setSelected(new Set())}>
+            Clear
+          </button>
+          <button className="btn btn-primary" disabled={busy} onClick={restore}>
+            {busy ? 'Restoring…' : `Restore ${selected.size}`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
