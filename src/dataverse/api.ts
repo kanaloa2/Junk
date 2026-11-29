@@ -49,14 +49,15 @@ export async function dvGet<T = Json>(c: DataverseConfig, path: string, deps: Dv
 }
 
 /** Fetches every row of a query, following Dataverse's paging links. */
-export async function dvGetAll(c: DataverseConfig, path: string, deps: DvDeps = {}): Promise<Json[]> {
+export async function dvGetAll(c: DataverseConfig, path: string, deps: DvDeps = {}, onPage?: (rowsSoFar: number) => void): Promise<Json[]> {
   const rows: Json[] = [];
   let next: string | undefined = path;
   while (next) {
     const res = await dvRequest(c, next, deps, 'application/json', `${ANNOTATIONS},odata.maxpagesize=500`);
     const page = (await res.json()) as { value?: Json[]; '@odata.nextLink'?: string };
-    rows.push(...(page.value ?? []));
+    for (const row of page.value ?? []) rows.push(row);
     next = page['@odata.nextLink'];
+    onPage?.(rows.length);
   }
   return rows;
 }
