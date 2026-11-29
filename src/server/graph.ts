@@ -124,6 +124,23 @@ export class GraphMailbox implements Mailbox {
     return (me.mail || me.userPrincipalName || '').toLowerCase();
   }
 
+  /**
+   * Every address this mailbox gets mail for that Microsoft reports: its mail address, sign-in name and
+   * other emails. Personal accounts may not list all their aliases, so these can be added by hand too.
+   */
+  async addresses(): Promise<string[]> {
+    type Me = { mail?: string | null; userPrincipalName?: string; otherMails?: string[] };
+    let me: Me;
+    try {
+      me = await this.call<Me>('/me?$select=mail,userPrincipalName,otherMails');
+    } catch (e) {
+      if (e instanceof MailError && e.signin) throw e;
+      me = await this.call<Me>('/me?$select=mail,userPrincipalName');
+    }
+    const all = [me.mail ?? '', me.userPrincipalName ?? '', ...(me.otherMails ?? [])].map((x) => x.trim().toLowerCase());
+    return [...new Set(all.filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))];
+  }
+
   async folders(): Promise<Folder[]> {
     const special = new Map<string, string>();
     for (const [name, kind] of WELL_KNOWN) {

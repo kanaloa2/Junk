@@ -108,7 +108,7 @@ export function EmailPage() {
                   'Moving it back to the inbox.'
                 ) : (
                   <>
-                    {email.account} isn’t connected to Junk yet. Add it in <Link to="/settings">Settings under Mail accounts</Link>, and Junk puts this email back within 5 minutes.
+                    {email.account} isn’t connected to Junk yet. Add it in <Link to="/settings">Settings under Mail accounts</Link>, or if it’s another address of an account you’ve connected, add it there under Also gets mail for. Junk puts this email back within 5 minutes.
                   </>
                 )}
               </span>

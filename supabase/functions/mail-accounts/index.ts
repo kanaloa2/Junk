@@ -24,6 +24,7 @@ import {
   MailError,
   authorizeUrl,
   checkAccount,
+  cleanAliases,
   defaultFolder,
   errorMessage,
   friendlyImapError,
@@ -52,7 +53,7 @@ const MS = {
 };
 /** How long one run may work, inside the platform's limit. */
 const RUN_MS = 110_000;
-const ACCOUNT_COLUMNS = 'id,user_id,kind,address,imap_host,imap_port,folders,cursors,delete_matches,enabled,status,checked_count,caught_count';
+const ACCOUNT_COLUMNS = 'id,user_id,kind,address,aliases,aliases_checked_at,imap_host,imap_port,folders,cursors,delete_matches,enabled,status,checked_count,caught_count';
 
 function serviceKey(): string {
   const legacy = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -93,6 +94,8 @@ interface AccountRow extends Account {
   status: string;
   checked_count: number;
   caught_count: number;
+  aliases: string[];
+  aliases_checked_at: string | null;
 }
 
 // ---------- mailboxes ----------
@@ -256,10 +259,15 @@ async function runAccount(id: string, opts: { deadline: number; restoreOnly?: bo
   const out: RunResult = {};
   let mailbox: Mailbox | null = null;
   try {
+    if (a.kind === 'outlook' && !a.aliases_checked_at) {
+      // Once per account: ask Microsoft which other addresses this mailbox gets mail for.
+      mailbox = await mailboxFor(a);
+      await learnAliases(a, mailbox as GraphMailbox);
+    }
     const waiting = await restoreRows(a, opts.restoreIds);
     const checking = !opts.restoreOnly && a.enabled && a.folders.length > 0;
     if (!waiting.length && !checking) return out;
-    mailbox = await mailboxFor(a);
+    mailbox = mailbox ?? (await mailboxFor(a));
     if (waiting.length) {
       const r = await restoreToInbox(waiting, mailbox, restoreDone);
       out.restored = r.restored;
@@ -305,6 +313,22 @@ async function runAccount(id: string, opts: { deadline: number; restoreOnly?: bo
     await mailbox?.close().catch(() => {});
     await db.from('junk_mail_accounts').update({ checking_until: null }).eq('id', a.id);
   }
+}
+
+/** Adds the addresses Microsoft reports for this mailbox to its aliases, and links restores waiting for them. */
+async function learnAliases(a: AccountRow, mb: GraphMailbox) {
+  let found: string[] = [];
+  try {
+    found = await mb.addresses();
+  } catch (e) {
+    if (e instanceof MailError && e.signin) throw e;
+    console.error('aliases', a.id, errorMessage(e));
+  }
+  const aliases = cleanAliases([...(a.aliases ?? []), ...found], a.address);
+  await patchAccount(a.id, { aliases, aliases_checked_at: new Date().toISOString() });
+  a.aliases = aliases;
+  a.aliases_checked_at = new Date().toISOString();
+  if (aliases.length) await db.rpc('junk_mail_link_restores', { p_user: a.user_id });
 }
 
 /** Scans these accounts one after another. An account another run is checking is tried again shortly. */
@@ -406,24 +430,31 @@ async function outlookCallback(url: URL): Promise<Response> {
       if (!a) throw new MailError('That account was removed from Junk.');
       if (a.address !== address) throw new MailError(`You signed in as ${address}, not ${a.address}.`);
       id = a.id;
-      await patchAccount(id, { status: 'ok', last_error: null });
+      await patchAccount(id, { status: 'ok', last_error: null, aliases: cleanAliases([...(a.aliases ?? []), ...(await mb.addresses())], a.address), aliases_checked_at: new Date().toISOString() });
     } else {
-      const { data: existing } = await db.from('junk_mail_accounts').select('id').eq('user_id', st.user_id).eq('address', address).maybeSingle();
+      const others = await mb.addresses();
+      const { data: existing } = await db.from('junk_mail_accounts').select('id,aliases').eq('user_id', st.user_id).eq('address', address).maybeSingle();
       if (existing) {
         id = existing.id;
-        await patchAccount(id, { kind: 'outlook', imap_host: null, imap_port: null, status: 'ok', last_error: null });
+        const aliases = cleanAliases([...((existing.aliases as string[]) ?? []), ...others], address);
+        await patchAccount(id, { kind: 'outlook', imap_host: null, imap_port: null, status: 'ok', last_error: null, aliases, aliases_checked_at: new Date().toISOString() });
       } else {
         const folders = await mb.folders();
         const junk = defaultFolder(folders);
         const watched = junk ? [{ id: junk.id, name: junk.name }] : [];
         const cursors: Record<string, Cursor> = {};
         if (junk) cursors[junk.id] = await mb.start();
-        const { data, error } = await db.from('junk_mail_accounts').insert({ user_id: st.user_id, kind: 'outlook', address, folders: watched, cursors }).select('id').single();
+        const { data, error } = await db
+          .from('junk_mail_accounts')
+          .insert({ user_id: st.user_id, kind: 'outlook', address, folders: watched, cursors, aliases: cleanAliases(others, address), aliases_checked_at: new Date().toISOString() })
+          .select('id')
+          .single();
         if (error) throw error;
         id = data.id;
       }
     }
     await setSecret(id, tokens.refresh);
+    await db.rpc('junk_mail_link_restores', { p_user: st.user_id });
     return back({ mail: 'connected', address });
   } catch (e) {
     return back({ mail: 'error', reason: errorMessage(e).slice(0, 300) });
@@ -591,7 +622,13 @@ Deno.serve(async (req) => {
         }
         if (typeof body.deleteMatches === 'boolean') patch.delete_matches = body.deleteMatches;
         if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+        if (body.aliases !== undefined) patch.aliases = cleanAliases(body.aliases, a.address);
         await patchAccount(a.id, patch);
+        if (patch.aliases) {
+          // Restores waiting for one of these addresses go through this account now.
+          await db.rpc('junk_mail_link_restores', { p_user: userId });
+          EdgeRuntime.waitUntil(runAccount(a.id, { deadline: Date.now() + 60_000, restoreOnly: true }).then(() => {}));
+        }
         // Start new folders from now, rather than at the next 5 minute check.
         if (patch.folders) EdgeRuntime.waitUntil(runAccount(a.id, { deadline: Date.now() + 60_000 }).then(() => {}));
         return reply({ ok: true });

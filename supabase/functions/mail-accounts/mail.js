@@ -125,6 +125,15 @@ function bareAddress(s) {
   const m = /<([^<>\s]+@[^<>\s]+)>/.exec(s) ?? /([^\s<>"',;]+@[^\s<>"',;]+)/.exec(s);
   return (m ? m[1] : s).trim().toLowerCase();
 }
+function cleanAliases(list, own) {
+  const raw = Array.isArray(list) ? list : String(list ?? "").split(/[\s,;]+/);
+  const out = [];
+  for (const x of raw) {
+    const a = bareAddress(String(x ?? ""));
+    if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a) && a.length <= 320 && a !== own.toLowerCase() && !out.includes(a)) out.push(a);
+  }
+  return out.slice(0, 10);
+}
 var JUNK_NAMES = /^(junk|junk e-?mail|junk mail|spam|bulk mail|\[gmail\]\/spam)$/i;
 function defaultFolder(folders) {
   return folders.find((f) => f.special === "junk") ?? folders.find((f) => JUNK_NAMES.test(f.id) || JUNK_NAMES.test(f.name));
@@ -216,6 +225,21 @@ var GraphMailbox = class {
   async address() {
     const me = await this.call("/me?$select=mail,userPrincipalName");
     return (me.mail || me.userPrincipalName || "").toLowerCase();
+  }
+  /**
+   * Every address this mailbox gets mail for that Microsoft reports: its mail address, sign-in name and
+   * other emails. Personal accounts may not list all their aliases, so these can be added by hand too.
+   */
+  async addresses() {
+    let me;
+    try {
+      me = await this.call("/me?$select=mail,userPrincipalName,otherMails");
+    } catch (e) {
+      if (e instanceof MailError && e.signin) throw e;
+      me = await this.call("/me?$select=mail,userPrincipalName");
+    }
+    const all = [me.mail ?? "", me.userPrincipalName ?? "", ...me.otherMails ?? []].map((x) => x.trim().toLowerCase());
+    return [...new Set(all.filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))];
   }
   async folders() {
     const special = /* @__PURE__ */ new Map();
@@ -609,6 +633,7 @@ export {
   bareAddress,
   buildMime,
   checkAccount,
+  cleanAliases,
   defaultFolder,
   errorMessage,
   friendlyImapError,

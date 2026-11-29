@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GraphMailbox, authorizeUrl } from './graph';
 import { ImapMailbox, buildMime, type FetchedMessage, type ImapClient } from './imap';
-import { GoneError, MailError, bareAddress, checkAccount, defaultFolder, rescanAccount, restoreToInbox, type Account, type SavedEmail, type Cursor, type Folder, type MailMessage, type Mailbox, type MailStore, type Ref, type SaveResult } from './mailCheck';
+import { GoneError, MailError, bareAddress, checkAccount, cleanAliases, defaultFolder, rescanAccount, restoreToInbox, type Account, type SavedEmail, type Cursor, type Folder, type MailMessage, type Mailbox, type MailStore, type Ref, type SaveResult } from './mailCheck';
 
 function msg(n: number, from = `s${n}@spam.biz`): MailMessage {
   return {
@@ -87,6 +87,13 @@ const account = (over: Partial<Account> = {}): Account => ({
   cursors: { junk: { n: 0 } },
   delete_matches: false,
   ...over,
+});
+
+describe('cleanAliases', () => {
+  it('keeps valid other addresses, lowercased, once each, without the account’s own', () => {
+    expect(cleanAliases(['Chris.Browning@Live.com', 'cjbrowning7@outlook.com', 'chris.browning@live.com', 'nope', ''], 'cjbrowning7@outlook.com')).toEqual(['chris.browning@live.com']);
+    expect(cleanAliases('a@x.com, B@y.org\nc@z.net', 'me@x.com')).toEqual(['a@x.com', 'b@y.org', 'c@z.net']);
+  });
 });
 
 describe('rescanAccount', () => {
@@ -280,6 +287,15 @@ describe('GraphMailbox', () => {
     expect(page.messages[0].after).toEqual({ since: t, seen: ['seen1', 'm2'] });
     expect(page.messages[1].after).toEqual({ since: '2026-11-29T18:05:00.000Z', seen: ['m3'] });
     expect(decodeURIComponent(calls[1])).toContain(`receivedDateTime ge ${t}`);
+  });
+
+  it('lists the addresses Microsoft reports for the mailbox', async () => {
+    const { fn } = fakeFetch([
+      [/oauth2/, () => ({ access_token: 'acc' })],
+      [/\/me\?/, () => ({ mail: 'CJbrowning7@outlook.com', userPrincipalName: 'chris.browning@live.com', otherMails: ['chris.browning@live.com', 'x'] })],
+    ]);
+    const mb = new GraphMailbox(APP, 'r', async () => {}, fn);
+    expect(await mb.addresses()).toEqual(['cjbrowning7@outlook.com', 'chris.browning@live.com']);
   });
 
   it('reads the newest mail in a folder, following pages up to the limit', async () => {
