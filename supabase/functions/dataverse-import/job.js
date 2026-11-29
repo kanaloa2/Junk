@@ -371,6 +371,21 @@ async function applyPlan(store, plan, onProgress) {
 }
 
 // src/server/importJob.ts
+function errorText(e) {
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === "object") {
+    const o = e;
+    if (typeof o.message === "string" && o.message) {
+      const extra = [o.details, o.hint].filter((x) => typeof x === "string" && x).join(" ");
+      return extra ? `${o.message} (${extra})` : o.message;
+    }
+    try {
+      return JSON.stringify(e);
+    } catch {
+    }
+  }
+  return String(e);
+}
 var noKeywordTables = (metas) => ({ email: null, keyword: metas.keyword, whitelist: metas.whitelist });
 async function runJob(job, deps) {
   const cfg = { envUrl: job.env_url, tenantId: job.tenant_id, clientId: "" };
@@ -402,7 +417,7 @@ async function runJob(job, deps) {
     }
     return await finish(job, deps, "done");
   } catch (e) {
-    job.error = e instanceof Error ? e.message : String(e);
+    job.error = errorText(e);
     return await finish(job, deps, "failed");
   }
 }
@@ -431,6 +446,7 @@ function jobMessage(job) {
   };
 }
 export {
+  errorText,
   jobMessage,
   runJob
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runJob, jobMessage, type ImportJob, type JobPatch } from './importJob';
+import { runJob, jobMessage, type ImportJob, type JobPatch, errorText } from './importJob';
 import type { Mapping, Metas, Store, TableMeta } from '../dataverse/junkImporter';
 
 const emailMeta = {
@@ -120,5 +120,15 @@ describe('runJob', () => {
       title: 'Junk import finished',
       body: 'Saved 1,234 emails and 12 keywords and 3 whitelist entries.',
     });
+  });
+});
+
+describe('errorText', () => {
+  it('reads database errors that are plain objects, not [object Object]', () => {
+    expect(errorText({ code: '57014', message: 'canceling statement due to statement timeout', details: null, hint: null })).toBe('canceling statement due to statement timeout');
+    expect(errorText({ message: 'duplicate key', details: 'Key (id) exists.' })).toBe('duplicate key (Key (id) exists.)');
+    expect(errorText(new Error('boom'))).toBe('boom');
+    expect(errorText({ status: 500 })).toBe('{"status":500}');
+    expect(errorText('plain')).toBe('plain');
   });
 });

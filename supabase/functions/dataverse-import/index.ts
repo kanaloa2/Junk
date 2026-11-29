@@ -11,7 +11,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.49.4';
 import webpush from 'npm:web-push@3.6.7';
-import { jobMessage, runJob } from './job.js';
+import { errorText, jobMessage, runJob } from './job.js';
 
 type Json = Record<string, unknown>;
 
@@ -21,6 +21,7 @@ const VAPID_PUBLIC = 'BNpdBguhwEBLDA7i7w6Z24AqtQhHJKCb8tjXjw2XgX6T6J39kYFggJ8JE6
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SELF = `${SUPABASE_URL}/functions/v1/dataverse-import`;
 const RUN_MS = 90_000;
+const EMAIL_BATCH = 50;
 const APP_URL = 'https://junk.cjbrowning7.workers.dev/#/settings';
 
 function serviceKey(): string {
@@ -99,19 +100,32 @@ function storeFor(userId: string) {
       if (error) throw error;
     },
     async upsertEmails(rows: Json[]) {
-      const own = rows.map((r) => ({ ...r, user_id: userId }));
-      const { error } = await db.from('junk_emails').upsert(own, { onConflict: 'id' });
-      if (!error) return { skipped: 0, savedIds: own.map((r) => String(r.id)) };
-      if (error.code !== '23505') throw error;
-      // Some email is already saved under the same Outlook message id (the flow saved it). Save the rest one by one.
       const savedIds: string[] = [];
       let skipped = 0;
-      for (const r of own) {
-        const one = await db.from('junk_emails').upsert(r, { onConflict: 'id' });
-        if (!one.error) savedIds.push(String(r.id));
-        else if (one.error.code === '23505') skipped++;
-        else throw one.error;
-      }
+      // Small batches, split further if one is too slow, so no single save hits the database's 8 second limit.
+      const save = async (part: Json[]): Promise<void> => {
+        const own = part.map((r) => ({ ...r, user_id: userId }));
+        const { error } = await db.from('junk_emails').upsert(own, { onConflict: 'id' });
+        if (!error) {
+          for (const r of own) savedIds.push(String(r.id));
+          return;
+        }
+        if (error.code === '57014' && part.length > 1) {
+          const half = Math.ceil(part.length / 2);
+          await save(part.slice(0, half));
+          await save(part.slice(half));
+          return;
+        }
+        if (error.code !== '23505') throw error;
+        // Some email is already saved under the same Outlook message id (the flow saved it). Save the rest one by one.
+        for (const r of own) {
+          const one = await db.from('junk_emails').upsert(r, { onConflict: 'id' });
+          if (!one.error) savedIds.push(String(r.id));
+          else if (one.error.code === '23505') skipped++;
+          else throw one.error;
+        }
+      };
+      for (let i = 0; i < rows.length; i += EMAIL_BATCH) await save(rows.slice(i, i + EMAIL_BATCH));
       return { skipped, savedIds };
     },
     async replaceLinks(emailIds: string[], links: { email_id: string; keyword_id: string }[]) {
@@ -277,6 +291,6 @@ Deno.serve(async (req) => {
     return reply({ ok: false, error: 'Unknown action.' }, 400);
   } catch (e) {
     console.error(e);
-    return reply({ ok: false, error: (e as Error).message }, 500);
+    return reply({ ok: false, error: errorText(e) }, 500);
   }
 });

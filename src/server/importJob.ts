@@ -13,6 +13,24 @@ import { applyPlan, buildPlan, emailQuery, fetchSource, type Mapping, type Metas
  * and how to save the job, so the same code is tested here with fakes.
  */
 
+/** Readable text for any thrown value, including the plain objects that database errors arrive as. */
+export function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === 'object') {
+    const o = e as { message?: unknown; details?: unknown; hint?: unknown; code?: unknown };
+    if (typeof o.message === 'string' && o.message) {
+      const extra = [o.details, o.hint].filter((x) => typeof x === 'string' && x).join(' ');
+      return extra ? `${o.message} (${extra})` : o.message;
+    }
+    try {
+      return JSON.stringify(e);
+    } catch {
+      /* fall through */
+    }
+  }
+  return String(e);
+}
+
 export type JobStatus = 'running' | 'done' | 'failed' | 'cancelled';
 
 export interface ImportJob {
@@ -92,7 +110,7 @@ export async function runJob(job: ImportJob, deps: RunDeps): Promise<RunResult> 
     }
     return await finish(job, deps, 'done');
   } catch (e) {
-    job.error = e instanceof Error ? e.message : String(e);
+    job.error = errorText(e);
     return await finish(job, deps, 'failed');
   }
 }
