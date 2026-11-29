@@ -1,6 +1,6 @@
 // An Outlook mailbox through Microsoft Graph, signed in as the mailbox owner (delegated, with a
 // refresh token). Ids are requested as immutable, so an email keeps its id when it's moved.
-import { MailError, bareAddress, type Cursor, type Folder, type MailMessage, type Mailbox, type Ref } from './mailCheck';
+import { GoneError, MailError, bareAddress, type Cursor, type Folder, type MailMessage, type Mailbox, type Ref, type SavedEmail } from './mailCheck';
 
 export const GRAPH = 'https://graph.microsoft.com/v1.0';
 export const MS_SCOPES = 'offline_access User.Read Mail.ReadWrite';
@@ -112,7 +112,7 @@ export class GraphMailbox implements Mailbox {
     if (!res.ok) {
       const err = body.error ?? {};
       if (res.status === 401) throw new MailError('Microsoft wants you to sign in to this Outlook account again.', true);
-      if (res.status === 404 || err.code === 'ErrorItemNotFound') throw new MailError('That email or folder isn’t in this mailbox any more.');
+      if (res.status === 404 || err.code === 'ErrorItemNotFound') throw new GoneError('That email or folder isn’t in this mailbox any more.');
       throw new MailError(`Outlook said: ${err.message || err.code || res.status}`);
     }
     return body;
@@ -201,15 +201,52 @@ export class GraphMailbox implements Mailbox {
     return { folder: 'deleteditems', id: m.id };
   }
 
+  /** Deleting an email that's in Deleted Items removes it from the mailbox. */
+  async purge(ref: Ref): Promise<void> {
+    await this.call(`/me/messages/${encodeURIComponent(String(ref.id))}`, { method: 'DELETE' });
+  }
+
   async toInbox(ref: Ref): Promise<Ref> {
     try {
       const m = await this.call<{ id: string }>(`/me/messages/${encodeURIComponent(String(ref.id))}/move`, { method: 'POST', body: { destinationId: 'inbox' } });
       return { folder: 'inbox', id: m.id };
     } catch (e) {
-      if (e instanceof MailError && /isn’t in this mailbox/.test(e.message))
-        throw new MailError(ref.folder === 'deleteditems' ? 'It’s no longer in Deleted Items, so it may have been emptied.' : 'It’s no longer in that folder, so it may have been moved or deleted.');
+      if (e instanceof GoneError)
+        throw new GoneError(ref.folder === 'deleteditems' ? 'It’s no longer in Deleted Items, so it may have been emptied.' : 'It’s no longer in that folder, so it may have been moved or deleted.');
       throw e;
     }
+  }
+
+  /**
+   * A new email in the inbox from the saved copy. Message flags 1 (read, not a draft) make it a received
+   * email rather than a draft, and the delivery and sent times give it the original date. It's then
+   * marked unread, like new mail.
+   */
+  async recreate(email: SavedEmail): Promise<Ref> {
+    const when = new Date(email.receivedAt);
+    const at = (isNaN(when.getTime()) ? new Date() : when).toISOString();
+    const who = { emailAddress: { address: email.from, ...(email.fromName ? { name: email.fromName } : {}) } };
+    const m = await this.call<{ id: string }>('/me/mailFolders/inbox/messages', {
+      method: 'POST',
+      body: {
+        subject: email.subject,
+        body: { contentType: email.bodyType === 'text' ? 'text' : 'html', content: email.body },
+        from: who,
+        sender: who,
+        ...(email.to ? { toRecipients: [{ emailAddress: { address: email.to } }] } : {}),
+        singleValueExtendedProperties: [
+          { id: 'Integer 0x0E07', value: '1' },
+          { id: 'SystemTime 0x0E06', value: at },
+          { id: 'SystemTime 0x0039', value: at },
+        ],
+      },
+    });
+    try {
+      await this.call(`/me/messages/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { isRead: false } });
+    } catch {
+      /* it's back either way, just marked read */
+    }
+    return { folder: 'inbox', id: m.id };
   }
 
   async close() {}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GraphMailbox, authorizeUrl } from './graph';
-import { ImapMailbox, type FetchedMessage, type ImapClient } from './imap';
-import { bareAddress, checkAccount, defaultFolder, restoreToInbox, type Account, type Cursor, type Folder, type MailMessage, type Mailbox, type MailStore, type Ref, type SaveResult } from './mailCheck';
+import { ImapMailbox, buildMime, type FetchedMessage, type ImapClient } from './imap';
+import { GoneError, MailError, bareAddress, checkAccount, defaultFolder, restoreToInbox, type Account, type SavedEmail, type Cursor, type Folder, type MailMessage, type Mailbox, type MailStore, type Ref, type SaveResult } from './mailCheck';
 
 function msg(n: number, from = `s${n}@spam.biz`): MailMessage {
   return {
@@ -19,7 +19,10 @@ function msg(n: number, from = `s${n}@spam.biz`): MailMessage {
 
 class FakeMailbox implements Mailbox {
   trashed: Ref[] = [];
+  purged: Ref[] = [];
   inboxed: Ref[] = [];
+  recreated: SavedEmail[] = [];
+  purgeFails = false;
   constructor(private mail: Record<string, MailMessage[]>) {}
   async folders() {
     return [];
@@ -35,10 +38,19 @@ class FakeMailbox implements Mailbox {
     this.trashed.push(ref);
     return { ...ref, folder: 'trash' };
   }
+  async purge(ref: Ref) {
+    if (this.purgeFails) throw new MailError('nope');
+    this.purged.push(ref);
+  }
   async toInbox(ref: Ref) {
-    if (ref.gone) throw new Error('It’s no longer in the trash.');
+    if (ref.gone) throw new GoneError('It’s no longer in the trash.');
+    if (ref.broken) throw new MailError('Microsoft wants you to sign in to this Outlook account again.', true);
     this.inboxed.push(ref);
     return { ...ref, folder: 'inbox' };
+  }
+  async recreate(email: SavedEmail) {
+    this.recreated.push(email);
+    return { folder: 'inbox', id: `copy-${email.subject}` };
   }
   async close() {}
 }
@@ -76,23 +88,37 @@ describe('checkAccount', () => {
     const mb = new FakeMailbox({ junk: [msg(1), msg(2, 'mom@example.com')] });
     const st = store((m) => (m.from === 'mom@example.com' ? { action: 'keep', reason: 'whitelisted' } : { action: 'delete', reason: 'matched', id: 'e1', mailState: 'left' }));
     const r = await checkAccount(account(), mb, st.s, { timeUp: () => false });
-    expect(r).toEqual({ checked: 2, caught: 1, trashed: 0, more: false });
+    expect(r).toEqual({ checked: 2, caught: 1, trashed: 0, deleted: 0, more: false });
     expect(mb.trashed).toEqual([]);
     expect(st.cursors.at(-1)).toEqual(['junk', { n: 2 }]);
   });
 
-  it('moves matches to the trash when deleting is on, but not whitelisted mail', async () => {
+  it('deletes matches, trash included, when deleting is on, but not whitelisted mail', async () => {
     const mb = new FakeMailbox({ junk: [msg(1), msg(2, 'mom@example.com')] });
     const st = store((m) => (m.from === 'mom@example.com' ? { action: 'keep', reason: 'whitelisted' } : { action: 'delete', reason: 'matched', id: 'e1', mailState: 'left' }));
     const r = await checkAccount(account({ delete_matches: true }), mb, st.s, { timeUp: () => false });
-    expect(r.trashed).toBe(1);
+    expect(r).toMatchObject({ trashed: 1, deleted: 1 });
     expect(mb.trashed).toEqual([{ folder: 'junk', id: 'm1' }]);
-    expect(st.moved).toEqual([['e1', 'trashed']]);
+    expect(mb.purged).toEqual([{ folder: 'trash', id: 'm1' }]);
+    expect(st.moved).toEqual([
+      ['e1', 'trashed'],
+      ['e1', 'deleted'],
+    ]);
   });
 
-  it('trashes a duplicate that was saved but not moved yet, and skips one already in the trash', async () => {
-    const mb = new FakeMailbox({ junk: [msg(1), msg(2)] });
-    const st = store((m) => ({ action: 'delete', reason: 'duplicate', id: m.subject, mailState: m.subject === 'Subject 1' ? 'left' : 'trashed' }));
+  it('leaves an email in the trash when deleting it from the trash fails', async () => {
+    const mb = new FakeMailbox({ junk: [msg(1)] });
+    mb.purgeFails = true;
+    const st = store(() => ({ action: 'delete', reason: 'matched', id: 'e1', mailState: 'left' }));
+    const r = await checkAccount(account({ delete_matches: true }), mb, st.s, { timeUp: () => false });
+    expect(r).toMatchObject({ trashed: 1, deleted: 0 });
+    expect(st.moved).toEqual([['e1', 'trashed']]);
+    expect(st.cursors.at(-1)).toEqual(['junk', { n: 1 }]);
+  });
+
+  it('deletes a duplicate that was saved but not moved yet, and skips one already trashed or deleted', async () => {
+    const mb = new FakeMailbox({ junk: [msg(1), msg(2), msg(3)] });
+    const st = store((m) => ({ action: 'delete', reason: 'duplicate', id: m.subject, mailState: m.subject === 'Subject 1' ? 'left' : m.subject === 'Subject 2' ? 'trashed' : 'deleted' }));
     const r = await checkAccount(account({ delete_matches: true }), mb, st.s, { timeUp: () => false });
     expect(r.caught).toBe(0);
     expect(mb.trashed.map((x) => x.id)).toEqual(['m1']);
@@ -119,25 +145,57 @@ describe('checkAccount', () => {
   });
 });
 
+const saved = (subject: string): SavedEmail => ({
+  to: 'me@outlook.com',
+  from: 'win@lotto.biz',
+  fromName: 'Lotto',
+  subject,
+  body: '<p>hi</p>',
+  bodyType: 'html',
+  receivedAt: '2026-11-29T18:00:00.000Z',
+  messageId: `<${subject}@x>`,
+});
+
 describe('restoreToInbox', () => {
-  it('moves each back and reports the ones it can’t', async () => {
+  it('moves originals back, puts a copy back when the original is gone, and reports other failures', async () => {
     const mb = new FakeMailbox({});
-    const done: [string, boolean, string][] = [];
+    const done: [string, boolean, Ref | null, string][] = [];
     const r = await restoreToInbox(
       [
-        { id: 'a', mail_ref: { folder: 'trash', id: 'x' }, mail_state: 'trashed' },
-        { id: 'b', mail_ref: { folder: 'trash', id: 'y', gone: 1 }, mail_state: 'trashed' },
-        { id: 'c', mail_ref: null, mail_state: null },
+        { id: 'a', mail_ref: { folder: 'trash', id: 'x' }, mail_state: 'trashed', email: saved('a') },
+        { id: 'b', mail_ref: { folder: 'trash', id: 'y', gone: 1 }, mail_state: 'trashed', email: saved('b') },
+        { id: 'c', mail_ref: { folder: 'trash', id: 'z' }, mail_state: 'deleted', email: saved('c') },
+        { id: 'd', mail_ref: null, mail_state: null, email: saved('d') },
+        { id: 'e', mail_ref: { folder: 'trash', id: 'w', broken: 1 }, mail_state: 'trashed', email: saved('e') },
       ],
       mb,
-      async (id, ok, _ref, error) => void done.push([id, ok, error]),
+      async (id, ok, ref, error) => void done.push([id, ok, ref, error]),
     );
-    expect(r).toEqual({ restored: 1, failed: 2 });
-    expect(done[1]).toEqual(['b', false, 'It’s no longer in the trash.']);
+    expect(r).toEqual({ restored: 4, failed: 1 });
+    expect(mb.inboxed.map((x) => x.id)).toEqual(['x']);
+    expect(mb.recreated.map((x) => x.subject)).toEqual(['b', 'c', 'd']);
+    expect(done[1]).toEqual(['b', true, { folder: 'inbox', id: 'copy-b' }, '']);
+    expect(done[4]).toEqual(['e', false, null, 'Microsoft wants you to sign in to this Outlook account again.']);
   });
 });
 
 describe('helpers', () => {
+  it('builds a simple email for a restored copy', () => {
+    const raw = buildMime({ ...saved('Café “deal”'), fromName: 'Lö"tto' }, new Date('2026-11-29T18:00:00Z'));
+    const [head, body] = raw.split('\r\n\r\n');
+    expect(head).toContain('From: =?UTF-8?B?');
+    expect(head).toContain('To: <me@outlook.com>');
+    expect(head).toContain('Subject: =?UTF-8?B?');
+    expect(head).toContain('Date: Sun, 29 Nov 2026 18:00:00 +0000');
+    expect(head).toMatch(/Message-ID: <junk-restored-\d+-\w+@junk\.local>/);
+    expect(head).toContain('Content-Type: text/html; charset=utf-8');
+    expect(atob(body.replace(/\r\n/g, ''))).toBe('<p>hi</p>');
+    const plain = buildMime({ ...saved('Hello'), fromName: 'A "B"', bodyType: 'text', body: 'x' }, new Date(0));
+    expect(plain).toContain('From: "A \\"B\\"" <win@lotto.biz>');
+    expect(plain).toContain('Message-ID: <Hello@x>');
+    expect(plain).toContain('Content-Type: text/plain');
+  });
+
   it('reads bare addresses', () => {
     expect(bareAddress('Big Win <WIN@Lotto.biz>')).toBe('win@lotto.biz');
     expect(bareAddress('a@b.com')).toBe('a@b.com');
@@ -209,6 +267,33 @@ describe('GraphMailbox', () => {
     expect(calls.filter((c) => c.startsWith('POST https://graph')).length).toBe(3);
   });
 
+  it('deletes from Deleted Items and puts a copy in the inbox as received, unread mail', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const { fn, calls } = fakeFetch([
+      [/oauth2/, () => ({ access_token: 'acc' })],
+      [/messages\/m1$/, (_u, init) => (init.method === 'DELETE' ? {} : (bodies.push(JSON.parse(String(init.body))), {}))],
+      [/mailFolders\/inbox\/messages/, (_u, init) => (bodies.push(JSON.parse(String(init.body))), { id: 'new1' })],
+      [/messages\/new1$/, (_u, init) => (bodies.push(JSON.parse(String(init.body))), {})],
+    ]);
+    const mb = new GraphMailbox(APP, 'r', async () => {}, fn);
+    await mb.purge({ folder: 'deleteditems', id: 'm1' });
+    expect(calls).toContain('DELETE https://graph.microsoft.com/v1.0/me/messages/m1');
+    await expect(mb.purge({ folder: 'deleteditems', id: 'gone' })).rejects.toBeInstanceOf(GoneError);
+    expect(await mb.recreate(saved('Win'))).toEqual({ folder: 'inbox', id: 'new1' });
+    expect(bodies[0]).toMatchObject({
+      subject: 'Win',
+      body: { contentType: 'html', content: '<p>hi</p>' },
+      from: { emailAddress: { address: 'win@lotto.biz', name: 'Lotto' } },
+      toRecipients: [{ emailAddress: { address: 'me@outlook.com' } }],
+      singleValueExtendedProperties: [
+        { id: 'Integer 0x0E07', value: '1' },
+        { id: 'SystemTime 0x0E06', value: '2026-11-29T18:00:00.000Z' },
+        { id: 'SystemTime 0x0039', value: '2026-11-29T18:00:00.000Z' },
+      ],
+    });
+    expect(bodies[1]).toEqual({ isRead: false });
+  });
+
   it('asks to sign in again when the refresh token is refused', async () => {
     const fn = (async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'AADSTS70000' }), { status: 400 })) as unknown as typeof fetch;
     const mb = new GraphMailbox(APP, 'r', async () => {}, fn);
@@ -276,6 +361,20 @@ class FakeImap implements ImapClient {
     d.msgs.push({ ...m, uid: nu });
     return { uidMap: new Map([[uid, nu]]) };
   }
+  async messageDelete(range: string | number[]) {
+    const b = this.box();
+    b.msgs = b.msgs.filter((m) => !(range as number[]).includes(m.uid));
+    return true;
+  }
+  appended: { path: string; raw: string; flags?: string[]; date?: Date }[] = [];
+  async append(path: string, content: string | Uint8Array, flags?: string[], date?: Date) {
+    const raw = String(content);
+    this.appended.push({ path, raw, flags, date });
+    const b = this.boxes[path];
+    const uid = b.uidNext++;
+    b.msgs.push({ uid, raw, id: /Message-ID: (\S+)/.exec(raw)?.[1] ?? '' });
+    return { destination: path, uid, uidValidity: BigInt(b.uidValidity) };
+  }
 }
 
 const parse = async (src: Uint8Array | string) => {
@@ -310,6 +409,20 @@ describe('ImapMailbox', () => {
     c.add('Junk', '<c@x>', 'c@x.com');
     expect(await mb.trash({ folder: 'Junk', uid: 999, uidValidity: '7', messageId: '<c@x>' })).toMatchObject({ folder: 'Trash' });
     await expect(mb.toInbox({ folder: 'Trash', uid: 999, uidValidity: '9', messageId: '<gone@x>' })).rejects.toThrow('no longer in the trash');
+  });
+
+  it('deletes from the trash and appends a copy to the inbox', async () => {
+    const c = new FakeImap();
+    const mb = new ImapMailbox(c, parse);
+    c.add('Junk', '<a@x>', 'a@x.com');
+    const trashed = await mb.trash({ folder: 'Junk', uid: 4, uidValidity: '7', messageId: '<a@x>' });
+    await mb.purge(trashed);
+    expect(c.boxes.Trash.msgs).toEqual([]);
+    await expect(mb.toInbox(trashed)).rejects.toBeInstanceOf(GoneError);
+
+    const ref = await mb.recreate(saved('Win'));
+    expect(ref).toEqual({ folder: 'INBOX', uid: 1, uidValidity: '1', messageId: '<Win@x>' });
+    expect(c.appended[0]).toMatchObject({ path: 'INBOX', flags: [], date: new Date('2026-11-29T18:00:00.000Z') });
   });
 
   it('starts again when the server renumbers a folder', async () => {

@@ -36,8 +36,26 @@ export interface Mailbox {
   /** Mail that arrived after the cursor, oldest first. more is true when there may be more. */
   fetchNew(folder: Folder, cursor: Cursor, limit: number): Promise<{ messages: MailMessage[]; more: boolean; cursor?: Cursor }>;
   trash(ref: Ref): Promise<Ref>;
+  /** Deletes an email that's in the trash for good. */
+  purge(ref: Ref): Promise<void>;
+  /** Moves an email back to the inbox. Throws GoneError when it's no longer where Junk left it. */
   toInbox(ref: Ref): Promise<Ref>;
+  /** Puts a new copy of a saved email in the inbox, for one that's no longer in the mailbox. */
+  recreate(email: SavedEmail): Promise<Ref>;
   close(): Promise<void>;
+}
+
+/** Junk's saved copy of an email, enough to put it back in the inbox. */
+export interface SavedEmail {
+  /** The mailbox's own address, used as the copy's To. */
+  to: string;
+  from: string;
+  fromName: string;
+  subject: string;
+  body: string;
+  bodyType: 'html' | 'text';
+  receivedAt: string;
+  messageId: string;
 }
 
 export interface SaveResult {
@@ -49,7 +67,7 @@ export interface SaveResult {
 
 export interface MailStore {
   save(email: Omit<MailMessage, 'ref' | 'after'>, ref: Ref): Promise<SaveResult>;
-  moved(emailId: string, ref: Ref, state: 'trashed' | 'inbox'): Promise<void>;
+  moved(emailId: string, ref: Ref, state: 'trashed' | 'deleted' | 'inbox'): Promise<void>;
   saveCursor(folderId: string, cursor: Cursor): Promise<void>;
 }
 
@@ -65,13 +83,16 @@ export interface CheckResult {
   checked: number;
   caught: number;
   trashed: number;
+  /** Of those, how many were also deleted from the trash. */
+  deleted: number;
   /** True when a folder still had mail waiting when time ran out. */
   more: boolean;
 }
 
 /**
  * Reads new mail in each watched folder. A match is saved as junk; with delete_matches on, the
- * original goes to the trash. The cursor moves past each email only once it's handled, so a run that
+ * original goes to the trash and is then deleted from the trash, so it's gone from the mailbox. If that
+ * last step fails, the email stays in the trash. The cursor moves past each email only once it's handled, so a run that
  * stops halfway picks up where it left off, and the database's duplicate check keeps it from saving
  * the same email twice.
  */
@@ -81,7 +102,7 @@ export async function checkAccount(
   store: MailStore,
   opts: { timeUp: () => boolean; batch?: number },
 ): Promise<CheckResult> {
-  const out: CheckResult = { checked: 0, caught: 0, trashed: 0, more: false };
+  const out: CheckResult = { checked: 0, caught: 0, trashed: 0, deleted: 0, more: false };
   const batch = opts.batch ?? 20;
   for (const folder of account.folders) {
     let cursor = account.cursors[folder.id];
@@ -104,10 +125,17 @@ export async function checkAccount(
         out.checked++;
         if (r.action === 'delete' && r.id) {
           if (r.reason === 'matched') out.caught++;
-          if (account.delete_matches && r.mailState !== 'trashed') {
+          if (account.delete_matches && r.mailState !== 'trashed' && r.mailState !== 'deleted') {
             const moved = await mailbox.trash(ref);
             await store.moved(r.id, moved, 'trashed');
             out.trashed++;
+            try {
+              await mailbox.purge(moved);
+              await store.moved(r.id, moved, 'deleted');
+              out.deleted++;
+            } catch {
+              // Left in the trash, where Restore can still move it back.
+            }
           }
         }
         cursor = after;
@@ -129,9 +157,14 @@ export interface RestoreRow {
   id: string;
   mail_ref: Ref | null;
   mail_state: string | null;
+  /** Junk's saved copy, used when the original is gone. */
+  email: SavedEmail;
 }
 
-/** Moves each email's original back to the account's inbox. Answers the ones that couldn't be, with why. */
+/**
+ * Puts each email back in the account's inbox: the original when it's still in the mailbox, otherwise
+ * a new copy made from what Junk saved. Answers the ones that couldn't be, with why.
+ */
 export async function restoreToInbox(
   rows: RestoreRow[],
   mailbox: Mailbox,
@@ -140,18 +173,21 @@ export async function restoreToInbox(
   let restored = 0;
   let failed = 0;
   for (const row of rows) {
-    if (!row.mail_ref) {
-      await done(row.id, false, null, 'Junk doesn’t know where this email is in your mailbox.');
-      failed++;
-      continue;
-    }
-    if (row.mail_state === 'inbox') {
+    if (row.mail_state === 'inbox' && row.mail_ref) {
       await done(row.id, true, row.mail_ref, '');
       restored++;
       continue;
     }
     try {
-      const ref = await mailbox.toInbox(row.mail_ref);
+      let ref: Ref | null = null;
+      if (row.mail_ref && row.mail_state !== 'deleted') {
+        try {
+          ref = await mailbox.toInbox(row.mail_ref);
+        } catch (e) {
+          if (!(e instanceof GoneError)) throw e;
+        }
+      }
+      if (!ref) ref = await mailbox.recreate(row.email);
       await done(row.id, true, ref, '');
       restored++;
     } catch (e) {
@@ -170,6 +206,9 @@ export class MailError extends Error {
     this.signin = signin;
   }
 }
+
+/** The email isn't where Junk left it (moved, or deleted from the trash). */
+export class GoneError extends MailError {}
 
 export function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
