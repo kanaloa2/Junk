@@ -1,5 +1,6 @@
 import { supabase } from '../supabase';
-import { dayEndIso, dayStartIso } from './format';
+import { dayEndIso, dayStartIso, plural } from './format';
+import { restoreFromMailbox } from './mailAccounts';
 
 export type Status = 'junk' | 'restoring' | 'restored' | 'failed';
 
@@ -22,6 +23,10 @@ export interface EmailFull extends EmailRow {
   source: string;
   restore_requested_at: string | null;
   restored_at: string | null;
+  /** Set when Junk caught it in one of your mail accounts itself. */
+  mail_account_id: string | null;
+  /** left: still where it arrived. trashed: in the account's trash. inbox: moved back. */
+  mail_state: 'left' | 'trashed' | 'inbox' | null;
 }
 
 export interface Keyword {
@@ -98,7 +103,7 @@ export async function listEmails(f: EmailFilter, offset: number, limit: number):
 export async function getEmail(id: string): Promise<EmailFull | null> {
   const { data, error } = await supabase
     .from('junk_emails')
-    .select(`${LIST},body,body_type,message_id,source,restore_requested_at,restored_at,junk_email_keywords(keyword_id)`)
+    .select(`${LIST},body,body_type,message_id,source,restore_requested_at,restored_at,mail_account_id,mail_state,junk_email_keywords(keyword_id)`)
     .eq('id', id)
     .maybeSingle();
   if (error) throw error;
@@ -117,6 +122,31 @@ export async function requestRestore(ids: string[]): Promise<{ queued: number; w
   if (error) throw error;
   const r = data as { queued: number; whitelisted: string[] };
   return { queued: r.queued ?? 0, whitelisted: r.whitelisted ?? [] };
+}
+
+/**
+ * Restores emails: whitelists their senders, moves the ones Junk caught in a mail account back to
+ * that account's inbox, and queues the rest for the Power Automate restore flow. Answers a short
+ * line saying what happened.
+ */
+export async function restoreEmails(ids: string[]): Promise<string> {
+  const r = await requestRestore(ids);
+  if (!r.queued) return 'Already restored.';
+  const parts: string[] = [];
+  let flow = r.queued;
+  try {
+    const m = await restoreFromMailbox(ids);
+    flow -= m.mailbox;
+    if (m.restored) parts.push(`${plural(m.restored, 'email')} back in the inbox.`);
+    if (m.failed) parts.push(`${plural(m.failed, 'email')} couldn’t be moved back (see ${m.failed === 1 ? 'it' : 'them'} for why).`);
+    if (m.waiting) parts.push(`${plural(m.waiting, 'email')} will be moved back within 5 minutes.`);
+  } catch {
+    parts.push('Junk will move mail from your accounts back within 5 minutes.');
+    flow = 0;
+  }
+  if (flow > 0) parts.push(`${plural(flow, 'email')} queued for your restore flow.`);
+  if (r.whitelisted.length) parts.push(`Whitelisted ${r.whitelisted.length === 1 ? r.whitelisted[0] : plural(r.whitelisted.length, 'sender')}.`);
+  return parts.join(' ');
 }
 
 /** Takes an email out of the restore queue (its sender stays on the whitelist). */

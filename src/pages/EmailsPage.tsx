@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { listAccounts, listEmails, listKeywords, requestRestore, type EmailFilter, type EmailRow, type Keyword } from '../lib/repo';
+import { listAccounts, listEmails, listKeywords, restoreEmails, type EmailFilter, type EmailRow, type Keyword } from '../lib/repo';
 import { mailboxLabel, plural, shortWhen } from '../lib/format';
 import { RANGES, dateRange, hasFilters, loadSavedFilters, saveFilters, setDate, toggleRange } from '../lib/savedFilters';
 import { StatusPill } from '../components/ui';
@@ -147,14 +147,14 @@ export function EmailsPage() {
     const senders = [...new Set(picked.map((r) => r.sender).filter(Boolean))];
     const msg =
       `Restore ${plural(ids.length, 'email')}?\n\n` +
-      `Your restore flow will send ${ids.length === 1 ? 'it' : 'them'} back to ${ids.length === 1 ? 'its mailbox' : 'their mailboxes'}, and ` +
+      `Junk puts ${ids.length === 1 ? 'it' : 'them'} back in ${ids.length === 1 ? 'its inbox' : 'their inboxes'}, and ` +
       (senders.length ? `${senders.slice(0, 5).join(', ')}${senders.length > 5 ? ` and ${senders.length - 5} more` : ''} will be added to the whitelist.` : 'the senders will be added to the whitelist.');
     if (!confirm(msg)) return;
     setBusy(true);
     try {
-      const r = await requestRestore(ids);
+      const line = await restoreEmails(ids);
       setSelected(new Set());
-      toast(`${plural(r.queued, 'email')} queued to restore.${r.whitelisted.length ? ` Whitelisted ${plural(r.whitelisted.length, 'sender')}.` : ''}`);
+      toast(line);
       await load(0);
       loadSide();
     } catch (e) {
