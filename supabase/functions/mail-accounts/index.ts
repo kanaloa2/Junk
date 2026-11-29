@@ -5,7 +5,8 @@
 // in Vault. Every 5 minutes the database's junk-mail-check schedule calls the tick action, which
 // checks each account's watched folders: a keyword match from a sender who isn't whitelisted is saved
 // as junk, and with the account's "delete matches" switch on, the original goes to that account's
-// trash. Restoring moves the original back to the account's inbox (the app also whitelists the sender).
+// trash and is then deleted from the trash. Restoring moves the original back to the account's inbox,
+// or puts a copy back from what Junk saved once it's gone (the app also whitelists the sender).
 //
 // Microsoft sends the sign-in back to this function (GET with ?code=&state=), so it runs without JWT
 // verification and checks the user's token itself. The shared code is bundled into mail.js by
