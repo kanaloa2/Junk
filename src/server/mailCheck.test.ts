@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GraphMailbox, authorizeUrl } from './graph';
 import { ImapMailbox, buildMime, type FetchedMessage, type ImapClient } from './imap';
-import { GoneError, MailError, bareAddress, checkAccount, defaultFolder, restoreToInbox, type Account, type SavedEmail, type Cursor, type Folder, type MailMessage, type Mailbox, type MailStore, type Ref, type SaveResult } from './mailCheck';
+import { GoneError, MailError, bareAddress, checkAccount, defaultFolder, rescanAccount, restoreToInbox, type Account, type SavedEmail, type Cursor, type Folder, type MailMessage, type Mailbox, type MailStore, type Ref, type SaveResult } from './mailCheck';
 
 function msg(n: number, from = `s${n}@spam.biz`): MailMessage {
   return {
@@ -33,6 +33,12 @@ class FakeMailbox implements Mailbox {
   async fetchNew(folder: Folder, cursor: Cursor, limit: number) {
     const all = (this.mail[folder.id] ?? []).filter((m) => (m.after.n as number) > ((cursor.n as number) ?? 0));
     return { messages: all.slice(0, limit), more: all.length > limit };
+  }
+  async recent(folder: Folder, limit: number) {
+    return [...(this.mail[folder.id] ?? [])]
+      .reverse()
+      .slice(0, limit)
+      .map(({ after: _after, ...m }) => m);
   }
   async trash(ref: Ref) {
     this.trashed.push(ref);
@@ -81,6 +87,27 @@ const account = (over: Partial<Account> = {}): Account => ({
   cursors: { junk: { n: 0 } },
   delete_matches: false,
   ...over,
+});
+
+describe('rescanAccount', () => {
+  it('checks the mail already in each folder, newest first, without moving the cursor', async () => {
+    const mb = new FakeMailbox({ junk: [msg(1), msg(2), msg(3)] });
+    const st = store((m) => (m.subject === 'Subject 2' ? { action: 'delete', reason: 'matched', id: 'e2', mailState: 'left' } : { action: 'keep', reason: 'no match' }));
+    const r = await rescanAccount(account({ delete_matches: true }), mb, st.s, { timeUp: () => false, limit: 2 });
+    expect(st.saved).toEqual(['Subject 3', 'Subject 2']);
+    expect(r).toEqual({ checked: 2, caught: 1, trashed: 1, deleted: 1, more: false });
+    expect(mb.trashed).toEqual([{ folder: 'junk', id: 'm2' }]);
+    expect(st.cursors).toEqual([]);
+  });
+
+  it('leaves mail alone while deleting is off, and stops when time runs out', async () => {
+    const mb = new FakeMailbox({ junk: [msg(1), msg(2)] });
+    const st = store(() => ({ action: 'delete', reason: 'matched', id: 'e1', mailState: 'left' }));
+    let n = 0;
+    const r = await rescanAccount(account(), mb, st.s, { timeUp: () => n++ > 1 });
+    expect(r).toMatchObject({ checked: 1, caught: 1, trashed: 0, more: true });
+    expect(mb.trashed).toEqual([]);
+  });
 });
 
 describe('checkAccount', () => {
@@ -253,6 +280,26 @@ describe('GraphMailbox', () => {
     expect(page.messages[0].after).toEqual({ since: t, seen: ['seen1', 'm2'] });
     expect(page.messages[1].after).toEqual({ since: '2026-11-29T18:05:00.000Z', seen: ['m3'] });
     expect(decodeURIComponent(calls[1])).toContain(`receivedDateTime ge ${t}`);
+  });
+
+  it('reads the newest mail in a folder, following pages up to the limit', async () => {
+    let page = 0;
+    const { fn, calls } = fakeFetch([
+      [/oauth2/, () => ({ access_token: 'acc' })],
+      [
+        /mailFolders\/junk\/messages/,
+        () =>
+          page++ === 0
+            ? { value: [{ id: 'm3', receivedDateTime: '2026-11-29T18:03:00Z', subject: 'Three' }, { id: 'm2', receivedDateTime: '2026-11-29T18:02:00Z' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/junk/messages?skip=2' }
+            : { value: [{ id: 'm1', receivedDateTime: '2026-11-29T18:01:00Z' }, { id: 'm0', receivedDateTime: '2026-11-29T18:00:00Z' }] },
+      ],
+    ]);
+    const mb = new GraphMailbox(APP, 'r', async () => {}, fn);
+    const got = await mb.recent({ id: 'junk', name: 'Junk Email' }, 3);
+    expect(got.map((m) => m.ref.id)).toEqual(['m3', 'm2', 'm1']);
+    expect(got[0]).not.toHaveProperty('after');
+    expect(got[0]).toMatchObject({ subject: 'Three', ref: { folder: 'junk', id: 'm3' } });
+    expect(decodeURIComponent(calls[1])).toContain('$orderby=receivedDateTime desc');
   });
 
   it('moves to Deleted Items and back to the inbox, and explains a missing email', async () => {
@@ -432,6 +479,18 @@ describe('ImapMailbox', () => {
     const ref = await mb.recreate(saved('Win'));
     expect(ref).toEqual({ folder: 'INBOX', uid: 1, uidValidity: '1', messageId: '<Win@x>' });
     expect(c.appended[0]).toMatchObject({ path: 'INBOX', flags: [], date: new Date('2026-11-29T18:00:00.000Z') });
+  });
+
+  it('reads the newest mail already in a folder, newest first', async () => {
+    const c = new FakeImap();
+    const mb = new ImapMailbox(c, parse);
+    c.add('Junk', '<a@x>', 'a@x.com');
+    c.add('Junk', '<b@x>', 'b@x.com');
+    c.add('Junk', '<c@x>', 'c@x.com');
+    const got = await mb.recent({ id: 'Junk', name: 'Junk' }, 2);
+    expect(got.map((m) => m.messageId)).toEqual(['<c@x>', '<b@x>']);
+    expect(got[0]).toMatchObject({ ref: { folder: 'Junk', uid: 6, uidValidity: '7' } });
+    expect(got[0]).not.toHaveProperty('after');
   });
 
   it('starts again when the server renumbers a folder', async () => {

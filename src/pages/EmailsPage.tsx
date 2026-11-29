@@ -7,6 +7,7 @@ import { StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { canSync } from '../dataverse/DataversePanel';
 import { supabase } from '../supabase';
+import { listMailAccounts, scanAllNow } from '../lib/mailAccounts';
 
 const PAGE = 50;
 
@@ -53,6 +54,8 @@ export function EmailsPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [syncable, setSyncable] = useState(false);
+  const [canScan, setCanScan] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const key = params.toString();
   const latest = useRef(key);
 
@@ -96,6 +99,9 @@ export function EmailsPage() {
   useEffect(() => {
     loadSide();
     canSync().then(setSyncable);
+    listMailAccounts()
+      .then((list) => setCanScan(list.some((a) => a.enabled && a.folders.length > 0)))
+      .catch(() => setCanScan(false));
   }, [loadSide]);
 
   // Debounce typing into the search box.
@@ -164,14 +170,39 @@ export function EmailsPage() {
     }
   }
 
+  async function scanNow() {
+    setScanning(true);
+    try {
+      const r = await scanAllNow();
+      if (r.errors.length) toast(`Couldn’t check every account: ${r.errors[0]}`);
+      else if (!r.checked && r.busy) toast('Junk is already checking your mail. New matches show up here.');
+      else toast(`Checked ${plural(r.checked, 'new email')}${r.caught ? `, caught ${r.caught}` : ''}${r.deleted ? `, deleted ${r.deleted}` : ''}.`);
+      await load(0);
+      loadSide();
+    } catch (e) {
+      toast(`Couldn’t scan: ${(e as Error).message}`);
+    } finally {
+      setScanning(false);
+    }
+  }
+
   return (
     <div className="page">
       <div className="section-header">
         <h1 className="page-title">Junk</h1>
-        {syncable && (
-          <Link className="btn btn-small btn-ghost" to="/settings?sync=1">
-            Sync with Dataverse
-          </Link>
+        {(canScan || syncable) && (
+          <div className="row-actions">
+            {canScan && (
+              <button className="btn btn-small btn-primary" disabled={scanning} onClick={() => void scanNow()}>
+                {scanning ? 'Scanning…' : 'Scan now'}
+              </button>
+            )}
+            {syncable && (
+              <Link className="btn btn-small btn-ghost" to="/settings?sync=1">
+                Sync with Dataverse
+              </Link>
+            )}
+          </div>
         )}
       </div>
       <div className="search-bar">
