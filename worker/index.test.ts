@@ -56,16 +56,6 @@ describe('api', () => {
     await worker.fetch(new Request(`https://junk.test/api/junk?account=Tamara.Kirkland@live.com`, { method: 'POST', headers: { 'x-junk-key': 'k'.repeat(32) }, body: JSON.stringify({ from: 'x@y.com' }) }), env);
     expect(sent.p_email?.account).toBe('Tamara.Kirkland@live.com');
   });
-  it('reports a failed restore', async () => {
-    let sent: Record<string, unknown> = {};
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-      sent = JSON.parse(String(init.body));
-      return Response.json({ ok: true });
-    });
-    const id = '11111111-2222-3333-4444-555555555555';
-    await worker.fetch(new Request(`https://junk.test/api/restore/done?k=${'k'.repeat(32)}`, { method: 'POST', body: JSON.stringify({ id, ok: false, error: 'Mailbox full' }) }), env);
-    expect(sent).toMatchObject({ p_id: id, p_ok: false, p_error: 'Mailbox full' });
-  });
   it('serves the app for other paths', async () => {
     const res = await worker.fetch(new Request('https://junk.test/'), env);
     expect(await res.text()).toBe('app');

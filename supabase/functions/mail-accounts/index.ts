@@ -7,6 +7,7 @@
 // as junk, and with the account's "delete matches" switch on, the original goes to that account's
 // trash and is then deleted from the trash. Restoring moves the original back to the account's inbox,
 // or puts a copy back from what Junk saved once it's gone (the app also whitelists the sender).
+// Emails imported from Dataverse restore through the connected account with their mailbox's address.
 //
 // Microsoft sends the sign-in back to this function (GET with ?code=&state=), so it runs without JWT
 // verification and checks the user's token itself. The shared code is bundled into mail.js by
@@ -184,6 +185,17 @@ interface WaitingRow {
   message_id: string | null;
 }
 
+/**
+ * An email imported from Dataverse came from the old flow, which read it with Outlook's own id. On an
+ * Outlook account that id still finds the original if it's still in the mailbox (in Junk Email or
+ * Deleted Items, say), so restore moves it back rather than adding a copy beside it.
+ */
+function importedRef(a: AccountRow, r: WaitingRow): Ref | null {
+  const id = r.message_id ?? '';
+  if (a.kind !== 'outlook' || !id || /[<>@\s]/.test(id) || id.length < 40) return null;
+  return { folder: '', id };
+}
+
 async function restoreRows(a: AccountRow, ids?: string[]): Promise<RestoreRow[]> {
   let q = db
     .from('junk_emails')
@@ -197,7 +209,7 @@ async function restoreRows(a: AccountRow, ids?: string[]): Promise<RestoreRow[]>
   if (error) throw error;
   return ((data ?? []) as WaitingRow[]).map((r) => ({
     id: r.id,
-    mail_ref: r.mail_ref,
+    mail_ref: r.mail_ref ?? importedRef(a, r),
     mail_state: r.mail_state,
     email: {
       to: a.address,
@@ -306,6 +318,8 @@ async function kick(action: string, extra: Json = {}) {
 /** Every 5 minutes: each account with folders to watch or mail to restore. */
 async function tick(again = 0) {
   const deadline = Date.now() + RUN_MS;
+  // Restores of imported emails wait for an account with their mailbox's address; link any that now have one.
+  await db.rpc('junk_mail_link_restores', {});
   const { data: accounts } = await db.from('junk_mail_accounts').select('id,enabled,folders,status').order('last_checked_at', { ascending: true, nullsFirst: true }).limit(100);
   const { data: waiting } = await db.from('junk_emails').select('mail_account_id').eq('status', 'restoring').not('mail_account_id', 'is', null).limit(500);
   const restoring = new Set((waiting ?? []).map((w) => w.mail_account_id as string));
@@ -588,6 +602,7 @@ Deno.serve(async (req) => {
       case 'restore': {
         // The app has already marked these as restoring and whitelisted their senders.
         const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 200);
+        await db.rpc('junk_mail_link_restores', { p_user: userId });
         const { data, error } = await db.from('junk_emails').select('id,mail_account_id').eq('user_id', userId).eq('status', 'restoring').in('id', ids).not('mail_account_id', 'is', null);
         if (error) throw error;
         const byAccount = new Map<string, string[]>();

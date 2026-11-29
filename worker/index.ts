@@ -6,8 +6,6 @@
  *   POST /api/junk                 save a junk-folder email if it matches a keyword; says delete or keep
  *   GET  /api/whitelist?email=     is this sender on the whitelist?
  *   GET  /api/keywords             the active keywords
- *   GET  /api/restore/pending      emails waiting to be put back in their mailbox (?account=&limit=)
- *   POST /api/restore/done         the restore flow reports back { id, ok, error }
  *   GET  /api/ping                 health check, no key needed
  *
  * The Supabase URL and publishable key are public (the same ones the app ships).
@@ -118,18 +116,6 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     return reply(await rpc(env, 'junk_check_whitelist', { p_key: key, p_address: email }));
   }
   if (path === '/api/keywords') return reply(await rpc(env, 'junk_list_keywords', { p_key: key }));
-  if (path === '/api/restore/pending') {
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? body.limit ?? 25) || 25));
-    return reply(await rpc(env, 'junk_restore_queue', { p_key: key, p_account: url.searchParams.get('account') ?? str(body.account), p_limit: limit }));
-  }
-  if (path === '/api/restore/done') {
-    if (req.method !== 'POST') return reply({ ok: false, error: 'Report back with POST.' }, 405);
-    const id = str(field(body, 'id')) || (url.searchParams.get('id') ?? '');
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return reply({ ok: false, error: 'Send the id of the email from /api/restore/pending.' });
-    const okRaw = field(body, 'ok', 'success') ?? url.searchParams.get('ok');
-    const ok = !(okRaw === false || /^(false|0|no)$/i.test(str(okRaw)));
-    return reply(await rpc(env, 'junk_restore_done', { p_key: key, p_id: id, p_ok: ok, p_error: str(field(body, 'error', 'message')) }));
-  }
   return reply({ ok: false, error: 'Unknown Junk API address.' }, 404);
 }
 

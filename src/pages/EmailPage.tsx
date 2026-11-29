@@ -103,7 +103,15 @@ export function EmailPage() {
           <div className="mail-status">
             <StatusPill status={email.status} />
             {email.status === 'restoring' && (
-              <span className="muted small">{email.mail_account_id ? 'Moving it back to the inbox.' : 'Waiting for your restore flow to send it back.'}</span>
+              <span className="muted small">
+                {email.mail_account_id ? (
+                  'Moving it back to the inbox.'
+                ) : (
+                  <>
+                    {email.account} isn’t connected to Junk yet. Add it in <Link to="/settings">Settings under Mail accounts</Link>, and Junk puts this email back within 5 minutes.
+                  </>
+                )}
+              </span>
             )}
             {email.status === 'junk' && email.mail_state === 'left' && <span className="muted small">The original is still in your mailbox.</span>}
             {email.status === 'junk' && email.mail_state === 'trashed' && <span className="muted small">The original is in the account’s trash.</span>}

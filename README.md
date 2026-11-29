@@ -2,7 +2,7 @@
 
 Advanced junk email filter for Chris’s and Tamara’s Outlook.com mailboxes.
 
-Junk checks your mailboxes itself (Settings, Mail accounts), or a Power Automate flow sends every email in each junk folder to Junk. Junk checks the whitelist and the keywords, saves the email if a keyword matches, and tells the flow to delete it or keep it. In the app you can search the saved emails, see which keywords catch the most mail, read an email, and restore it. Restoring adds the sender to the whitelist so the flow leaves their mail alone next time.
+Junk checks your mailboxes itself (Settings, Mail accounts), or a Power Automate flow sends every email in each junk folder to Junk. Junk checks the whitelist and the keywords, saves the email if a keyword matches, and tells the flow to delete it or keep it. In the app you can search the saved emails, see which keywords catch the most mail, read an email, and restore it. Restoring puts it back in that mailbox's inbox and adds the sender to the whitelist so their mail is left alone next time.
 
 - App: https://junk.cjbrowning7.workers.dev (also https://kanaloa2.github.io/Junk/, without the API)
 - Database: the shared Supabase project, tables starting with `junk_` (see `supabase/migrations`)
@@ -17,13 +17,11 @@ Make a key in Settings, Power Automate, and send it as the `x-junk-key` header (
 | POST | `/api/junk?account=MAILBOX` | Body: the Outlook trigger’s output (`triggerBody()`), or `{ account, from, fromName, subject, body, bodyType, receivedAt, messageId, keywords? }`. Answers `{ ok, action: "delete" \| "keep", reason: "matched" \| "duplicate" \| "whitelisted" \| "no_match", id, keywords, whitelisted }`. |
 | GET | `/api/whitelist?email=ADDRESS` | `{ ok, address, whitelisted }` |
 | GET | `/api/keywords` | `{ ok, keywords: [...] }` (active ones) |
-| GET | `/api/restore/pending?account=&limit=25` | `{ ok, emails: [{ id, account, from, fromName, subject, body, bodyType, receivedAt, messageId, restoreSubject, restoreBody }] }` |
-| POST | `/api/restore/done` | Body `{ id, ok: true }` or `{ id, ok: false, error }` |
 | GET | `/api/ping` | Health check, no key |
 
 ### Restoring
 
-The original email is deleted from Outlook, so it can’t be moved back. Instead, a second flow (Recurrence, every 15 minutes) reads `/api/restore/pending` for a mailbox, sends each email to that mailbox with Outlook.com “Send an email (V2)” using `restoreSubject` and `restoreBody` (optionally with Reply To set to `from`), then posts `/api/restore/done`. The restored copy arrives from the mailbox itself, with a line at the top saying who originally sent it and when.
+Restoring no longer goes through Power Automate. Junk restores every email itself, through the connected mail account for its mailbox (see Mail accounts below).
 
 ## Dataverse
 
@@ -48,7 +46,7 @@ Settings, Mail accounts lets Junk check mailboxes itself, in place of the Power 
 
 Every 5 minutes a database schedule (`junk-mail-check`) calls the `mail-accounts` edge function, which reads new mail in each watched folder. An email from a sender who isn't whitelisted, with a keyword in its sender, subject or body, is saved and linked to the keywords. **Delete matches** starts off for every account: while it's off the original stays where it is. Turned on, the original goes to that account's trash (Deleted Items in Outlook) and is then deleted from the trash too, so it's gone from the mailbox. If that last step fails, it stays in the trash.
 
-Restoring a saved email from a mail account whitelists the sender and moves the original back to that account's inbox if it's still in the trash or the folder it came from. Once it's gone, Junk puts a new copy in the inbox from what it saved: the same sender, subject, date and body, unread, without attachments or the original recipients. Outlook copies are made with Graph (as received mail, not drafts); IMAP copies with APPEND. Emails from mail accounts aren't sent to the Power Automate restore flow. Turn off the Power Automate flow for a mailbox once Junk checks it, so the same mail isn't handled twice.
+Restoring a saved email from a mail account whitelists the sender and moves the original back to that account's inbox if it's still in the trash or the folder it came from. Once it's gone, Junk puts a new copy in the inbox from what it saved: the same sender, subject, date and body, unread, without attachments or the original recipients. Outlook copies are made with Graph (as received mail, not drafts); IMAP copies with APPEND. Emails imported from Dataverse restore the same way, through the connected account with their mailbox's address (on Outlook, Junk first looks for the original by its Outlook id). An email whose mailbox isn't connected waits until you add it in Settings, and goes back within 5 minutes after that. There's no Power Automate restore flow any more. Turn off the Power Automate flow for a mailbox once Junk checks it, so the same mail isn't handled twice.
 
 Sign-ins (Outlook refresh tokens, app passwords) are kept in Supabase Vault as `junk_mail_<account id>` and never sent to the app.
 

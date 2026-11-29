@@ -23,7 +23,7 @@ export interface EmailFull extends EmailRow {
   source: string;
   restore_requested_at: string | null;
   restored_at: string | null;
-  /** Set when Junk caught it in one of your mail accounts itself. */
+  /** The connected mail account it was caught in, or that will restore it. */
   mail_account_id: string | null;
   /** left: still where it arrived. trashed: in the account's trash. deleted: gone from the mailbox. inbox: back in the inbox. */
   mail_state: 'left' | 'trashed' | 'deleted' | 'inbox' | null;
@@ -116,7 +116,7 @@ export async function listAccounts(): Promise<{ account: string; emails: number 
   return ((data ?? []) as { account: string; emails: number }[]).map((r) => ({ account: r.account, emails: Number(r.emails) }));
 }
 
-/** Queues emails for the restore flow and whitelists their senders. */
+/** Marks emails to be restored (linking each to the connected account for its mailbox) and whitelists their senders. */
 export async function requestRestore(ids: string[]): Promise<{ queued: number; whitelisted: string[] }> {
   const { data, error } = await supabase.rpc('junk_request_restore', { p_ids: ids });
   if (error) throw error;
@@ -125,9 +125,9 @@ export async function requestRestore(ids: string[]): Promise<{ queued: number; w
 }
 
 /**
- * Restores emails: whitelists their senders, moves the ones Junk caught in a mail account back to
- * that account's inbox, and queues the rest for the Power Automate restore flow. Answers a short
- * line saying what happened.
+ * Restores emails: whitelists their senders and puts each back in the inbox of the connected mail
+ * account for its mailbox. One whose mailbox isn't connected waits until it is. Answers a short line
+ * saying what happened.
  */
 export async function restoreEmails(ids: string[]): Promise<string> {
   const r = await requestRestore(ids);
@@ -144,7 +144,7 @@ export async function restoreEmails(ids: string[]): Promise<string> {
     parts.push('Junk will move mail from your accounts back within 5 minutes.');
     flow = 0;
   }
-  if (flow > 0) parts.push(`${plural(flow, 'email')} queued for your restore flow.`);
+  if (flow > 0) parts.push(`${plural(flow, 'email')} will go back once you add ${flow === 1 ? 'its mailbox' : 'their mailboxes'} in Settings under Mail accounts.`);
   if (r.whitelisted.length) parts.push(`Whitelisted ${r.whitelisted.length === 1 ? r.whitelisted[0] : plural(r.whitelisted.length, 'sender')}.`);
   return parts.join(' ');
 }
