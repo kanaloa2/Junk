@@ -1,20 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { listAccounts, listEmails, listKeywords, requestRestore, type EmailFilter, type EmailRow, type Keyword } from '../lib/repo';
-import { mailboxLabel, plural, shiftDays, shortWhen, ymd } from '../lib/format';
+import { mailboxLabel, plural, shortWhen } from '../lib/format';
+import { RANGES, dateRange, hasFilters, loadSavedFilters, saveFilters, setDate, toggleRange } from '../lib/savedFilters';
 import { StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { canSync } from '../dataverse/DataversePanel';
 import { supabase } from '../supabase';
 
 const PAGE = 50;
-
-const PRESETS: [string, () => [string, string]][] = [
-  ['Today', () => [ymd(), ymd()]],
-  ['7 days', () => [shiftDays(-6), ymd()]],
-  ['30 days', () => [shiftDays(-29), ymd()]],
-  ['This year', () => [`${ymd().slice(0, 4)}-01-01`, ymd()]],
-];
 
 const STATUSES: [string, string][] = [
   ['junk', 'Junk'],
@@ -27,12 +21,26 @@ const STATUSES: [string, string][] = [
 export function EmailsPage() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
+  // Filters are kept between visits. Opening the list with no filters in its address brings them back.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!hasFilters(params)) {
+      const saved = loadSavedFilters();
+      if (hasFilters(saved)) {
+        const q = params.get('q');
+        if (q) saved.set('q', q);
+        setParams(saved, { replace: true });
+      }
+    }
+    setReady(true);
+  }, []);
+  const dates = dateRange(params);
   const f: EmailFilter = {
     q: params.get('q') ?? '',
     account: params.get('account') ?? '',
     keyword: params.get('kw') ?? '',
-    from: params.get('from') ?? '',
-    to: params.get('to') ?? '',
+    from: dates.from,
+    to: dates.to,
     status: params.get('status') ?? 'junk',
   };
   const [search, setSearch] = useState(f.q);
@@ -79,9 +87,11 @@ export function EmailsPage() {
   }, []);
 
   useEffect(() => {
+    if (!ready) return;
+    saveFilters(params);
     setSelected(new Set());
     void load(0);
-  }, [load]);
+  }, [load, ready]);
 
   useEffect(() => {
     loadSide();
@@ -204,26 +214,16 @@ export function EmailsPage() {
         <div className="date-filter">
           <label>
             <span className="label">From</span>
-            <input type="date" value={f.from} onChange={(e) => set('from', e.target.value)} />
+            <input type="date" value={f.from} onChange={(e) => setParams(setDate(params, 'from', e.target.value), { replace: true })} />
           </label>
           <label>
             <span className="label">To</span>
-            <input type="date" value={f.to} onChange={(e) => set('to', e.target.value)} />
+            <input type="date" value={f.to} onChange={(e) => setParams(setDate(params, 'to', e.target.value), { replace: true })} />
           </label>
           <div className="chips">
-            {PRESETS.map(([label, range]) => (
-              <button
-                key={label}
-                className="chip"
-                onClick={() => {
-                  const [a, b] = range();
-                  const p = new URLSearchParams(params);
-                  p.set('from', a);
-                  p.set('to', b);
-                  setParams(p, { replace: true });
-                }}
-              >
-                {label}
+            {RANGES.map((r) => (
+              <button key={r.id} className={`chip${dates.range === r.id ? ' on' : ''}`} aria-pressed={dates.range === r.id} onClick={() => setParams(toggleRange(params, r.id), { replace: true })}>
+                {r.label}
               </button>
             ))}
           </div>
