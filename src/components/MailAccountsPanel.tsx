@@ -97,7 +97,7 @@ export function MailAccountsPanel() {
     <section className="panel" id="mail-accounts">
       <h2>Mail accounts</h2>
       <p className="muted">
-        Junk checks the folders you pick every 5 minutes. When a keyword matches and the sender isn’t on your whitelist, it saves the email here. With Delete matches on, it also moves the original to that account’s trash, and Restore moves it back to the inbox.
+        Junk checks the folders you pick every 5 minutes. When a keyword matches and the sender isn’t on your whitelist, it saves the email here. With Delete matches on, it also deletes the original from that account, trash included. Restore puts it back in the inbox either way.
       </p>
 
       {error && (
@@ -227,15 +227,15 @@ function AccountRow(props: {
           disabled={!!busy}
           onChange={(e) => {
             const on = e.target.checked;
-            if (on && !confirm(`Move matching emails to the trash in ${a.address}?\n\nFrom now on, when Junk catches an email in ${watched || 'the folders you pick'}, it moves the original to this account’s trash. Restore puts it back in the inbox while it’s still in the trash.`)) return;
+            if (on && !confirm(`Delete matching emails from ${a.address}?\n\nFrom now on, when Junk catches an email in ${watched || 'the folders you pick'}, it deletes the original from this account, then deletes it from the trash too. Junk keeps its own copy, and Restore puts it back in the inbox, even after it’s gone from the trash.`)) return;
             void act(`delete-${a.id}`, async () => {
               await updateMailAccount(a.id, { deleteMatches: on });
               await props.onChanged();
-              toast(on ? 'Matches now go to the trash.' : 'Matches now stay where they are.');
+              toast(on ? 'Matches are now deleted, trash included.' : 'Matches now stay where they are.');
             });
           }}
         />
-        Delete matches (move them to the trash)
+        Delete matches (trash included)
       </label>
       {!a.delete_matches && <p className="hint">Off for now: Junk saves matches here and leaves the originals where they are.</p>}
 
@@ -250,7 +250,7 @@ function AccountRow(props: {
               if (r.busy) toast('Junk is checking this account right now.');
               else
                 toast(
-                  `Checked ${plural(r.checked ?? 0, 'new email')}${r.caught ? `, caught ${r.caught}` : ''}${r.trashed ? `, moved ${r.trashed} to the trash` : ''}.`,
+                  `Checked ${plural(r.checked ?? 0, 'new email')}${r.caught ? `, caught ${r.caught}` : ''}${r.trashed ? `, deleted ${r.trashed}` : ''}.`,
                 );
             })
           }

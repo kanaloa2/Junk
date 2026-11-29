@@ -2,7 +2,7 @@
 
 // src/server/mailCheck.ts
 async function checkAccount(account, mailbox, store, opts) {
-  const out = { checked: 0, caught: 0, trashed: 0, more: false };
+  const out = { checked: 0, caught: 0, trashed: 0, deleted: 0, more: false };
   const batch = opts.batch ?? 20;
   for (const folder of account.folders) {
     let cursor = account.cursors[folder.id];
@@ -24,10 +24,16 @@ async function checkAccount(account, mailbox, store, opts) {
         out.checked++;
         if (r.action === "delete" && r.id) {
           if (r.reason === "matched") out.caught++;
-          if (account.delete_matches && r.mailState !== "trashed") {
+          if (account.delete_matches && r.mailState !== "trashed" && r.mailState !== "deleted") {
             const moved = await mailbox.trash(ref);
             await store.moved(r.id, moved, "trashed");
             out.trashed++;
+            try {
+              await mailbox.purge(moved);
+              await store.moved(r.id, moved, "deleted");
+              out.deleted++;
+            } catch {
+            }
           }
         }
         cursor = after;
@@ -48,18 +54,21 @@ async function restoreToInbox(rows, mailbox, done) {
   let restored = 0;
   let failed = 0;
   for (const row of rows) {
-    if (!row.mail_ref) {
-      await done(row.id, false, null, "Junk doesn\u2019t know where this email is in your mailbox.");
-      failed++;
-      continue;
-    }
-    if (row.mail_state === "inbox") {
+    if (row.mail_state === "inbox" && row.mail_ref) {
       await done(row.id, true, row.mail_ref, "");
       restored++;
       continue;
     }
     try {
-      const ref = await mailbox.toInbox(row.mail_ref);
+      let ref = null;
+      if (row.mail_ref && row.mail_state !== "deleted") {
+        try {
+          ref = await mailbox.toInbox(row.mail_ref);
+        } catch (e) {
+          if (!(e instanceof GoneError)) throw e;
+        }
+      }
+      if (!ref) ref = await mailbox.recreate(row.email);
       await done(row.id, true, ref, "");
       restored++;
     } catch (e) {
@@ -76,6 +85,8 @@ var MailError = class extends Error {
     super(message);
     this.signin = signin;
   }
+};
+var GoneError = class extends MailError {
 };
 function errorMessage(e) {
   if (e instanceof Error) return e.message;
@@ -175,7 +186,7 @@ var GraphMailbox = class {
     if (!res.ok) {
       const err = body.error ?? {};
       if (res.status === 401) throw new MailError("Microsoft wants you to sign in to this Outlook account again.", true);
-      if (res.status === 404 || err.code === "ErrorItemNotFound") throw new MailError("That email or folder isn\u2019t in this mailbox any more.");
+      if (res.status === 404 || err.code === "ErrorItemNotFound") throw new GoneError("That email or folder isn\u2019t in this mailbox any more.");
       throw new MailError(`Outlook said: ${err.message || err.code || res.status}`);
     }
     return body;
@@ -254,15 +265,49 @@ var GraphMailbox = class {
     const m = await this.call(`/me/messages/${encodeURIComponent(String(ref.id))}/move`, { method: "POST", body: { destinationId: "deleteditems" } });
     return { folder: "deleteditems", id: m.id };
   }
+  /** Deleting an email that's in Deleted Items removes it from the mailbox. */
+  async purge(ref) {
+    await this.call(`/me/messages/${encodeURIComponent(String(ref.id))}`, { method: "DELETE" });
+  }
   async toInbox(ref) {
     try {
       const m = await this.call(`/me/messages/${encodeURIComponent(String(ref.id))}/move`, { method: "POST", body: { destinationId: "inbox" } });
       return { folder: "inbox", id: m.id };
     } catch (e) {
-      if (e instanceof MailError && /isn’t in this mailbox/.test(e.message))
-        throw new MailError(ref.folder === "deleteditems" ? "It\u2019s no longer in Deleted Items, so it may have been emptied." : "It\u2019s no longer in that folder, so it may have been moved or deleted.");
+      if (e instanceof GoneError)
+        throw new GoneError(ref.folder === "deleteditems" ? "It\u2019s no longer in Deleted Items, so it may have been emptied." : "It\u2019s no longer in that folder, so it may have been moved or deleted.");
       throw e;
     }
+  }
+  /**
+   * A new email in the inbox from the saved copy. Message flags 1 (read, not a draft) make it a received
+   * email rather than a draft, and the delivery and sent times give it the original date. It's then
+   * marked unread, like new mail.
+   */
+  async recreate(email) {
+    const when = new Date(email.receivedAt);
+    const at = (isNaN(when.getTime()) ? /* @__PURE__ */ new Date() : when).toISOString();
+    const who = { emailAddress: { address: email.from, ...email.fromName ? { name: email.fromName } : {} } };
+    const m = await this.call("/me/mailFolders/inbox/messages", {
+      method: "POST",
+      body: {
+        subject: email.subject,
+        body: { contentType: email.bodyType === "text" ? "text" : "html", content: email.body },
+        from: who,
+        sender: who,
+        ...email.to ? { toRecipients: [{ emailAddress: { address: email.to } }] } : {},
+        singleValueExtendedProperties: [
+          { id: "Integer 0x0E07", value: "1" },
+          { id: "SystemTime 0x0E06", value: at },
+          { id: "SystemTime 0x0039", value: at }
+        ]
+      }
+    });
+    try {
+      await this.call(`/me/messages/${encodeURIComponent(m.id)}`, { method: "PATCH", body: { isRead: false } });
+    } catch {
+    }
+    return { folder: "inbox", id: m.id };
   }
   async close() {
   }
@@ -409,7 +454,7 @@ var ImapMailbox = class {
     const from = String(ref.folder);
     return this.withFolder(from, async () => {
       const uid = await this.locate(ref);
-      if (uid === null) throw new MailError(missing);
+      if (uid === null) throw new GoneError(missing);
       const r = await this.client.messageMove([uid], dest, { uid: true });
       if (!r) throw new MailError(`The mail server wouldn\u2019t move it to ${dest}.`);
       const s = await this.client.status(dest, { uidValidity: true });
@@ -418,6 +463,30 @@ var ImapMailbox = class {
   }
   async trash(ref) {
     return this.move(ref, await this.trashFolder(), "It\u2019s no longer in that folder.");
+  }
+  /** Deleting an email in the trash folder removes it for good (on Gmail too). */
+  async purge(ref) {
+    await this.withFolder(String(ref.folder), async () => {
+      const uid = await this.locate(ref);
+      if (uid === null) throw new GoneError("It\u2019s no longer in the trash.");
+      const ok = await this.client.messageDelete([uid], { uid: true });
+      if (!ok) throw new MailError("The mail server wouldn\u2019t delete it from the trash.");
+    });
+  }
+  async recreate(email) {
+    await this.open();
+    const when = new Date(email.receivedAt);
+    const date = isNaN(when.getTime()) ? /* @__PURE__ */ new Date() : when;
+    const raw = buildMime(email, date);
+    let r;
+    try {
+      r = await this.client.append("INBOX", raw, [], date);
+    } catch (e) {
+      throw friendlyImapError(e);
+    }
+    if (!r) throw new MailError("The mail server wouldn\u2019t add it to the inbox.");
+    const s = r.uidValidity === void 0 ? await this.client.status("INBOX", { uidValidity: true }) : { uidValidity: r.uidValidity };
+    return { folder: "INBOX", uid: r.uid ?? 0, uidValidity: String(s.uidValidity ?? ""), messageId: messageIdOf(email) };
   }
   async toInbox(ref) {
     const inTrash = String(ref.folder) === await this.trashFolder().catch(() => "");
@@ -429,8 +498,42 @@ var ImapMailbox = class {
     await this.client.logout().catch(() => this.client.close?.());
   }
 };
+var ASCII = /^[\x20-\x7e]*$/;
+function headerText(s) {
+  const clean = s.replace(/[\r\n]+/g, " ");
+  return ASCII.test(clean) ? clean : `=?UTF-8?B?${base64(clean)}?=`;
+}
+function base64(s) {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(bin);
+}
+function messageIdOf(email) {
+  const id = (email.messageId ?? "").trim();
+  return /^<[^<>\s]+@[^<>\s]+>$/.test(id) ? id : "";
+}
+function buildMime(email, date) {
+  const clean = (email.fromName ?? "").replace(/[\r\n]+/g, " ").trim();
+  const name = !clean ? "" : ASCII.test(clean) ? `"${clean.replace(/["\\]/g, "\\$&")}" ` : `${headerText(clean)} `;
+  const id = messageIdOf(email) || `<junk-restored-${date.getTime()}-${Math.random().toString(36).slice(2)}@junk.local>`;
+  const body = base64(email.body ?? "").replace(/.{1,76}/g, "$&\r\n");
+  return [
+    `From: ${name}<${email.from || "unknown@unknown.invalid"}>`,
+    ...email.to ? [`To: <${email.to}>`] : [],
+    `Subject: ${headerText(email.subject ?? "")}`,
+    `Date: ${date.toUTCString().replace("GMT", "+0000")}`,
+    `Message-ID: ${id}`,
+    "MIME-Version: 1.0",
+    `Content-Type: ${email.bodyType === "text" ? "text/plain" : "text/html"}; charset=utf-8`,
+    "Content-Transfer-Encoding: base64",
+    "",
+    body
+  ].join("\r\n");
+}
 export {
   GRAPH,
+  GoneError,
   GraphMailbox,
   IMAP_HOSTS,
   ImapMailbox,
@@ -438,6 +541,7 @@ export {
   MailError,
   authorizeUrl,
   bareAddress,
+  buildMime,
   checkAccount,
   defaultFolder,
   errorMessage,

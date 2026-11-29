@@ -5,7 +5,8 @@
 // in Vault. Every 5 minutes the database's junk-mail-check schedule calls the tick action, which
 // checks each account's watched folders: a keyword match from a sender who isn't whitelisted is saved
 // as junk, and with the account's "delete matches" switch on, the original goes to that account's
-// trash. Restoring moves the original back to the account's inbox (the app also whitelists the sender).
+// trash and is then deleted from the trash. Restoring moves the original back to the account's inbox,
+// or puts a copy back from what Junk saved once it's gone (the app also whitelists the sender).
 //
 // Microsoft sends the sign-in back to this function (GET with ?code=&state=), so it runs without JWT
 // verification and checks the user's token itself. The shared code is bundled into mail.js by
@@ -33,6 +34,7 @@ import {
   type ImapClient,
   type Mailbox,
   type Ref,
+  type RestoreRow,
 } from './mail.js';
 
 type Json = Record<string, unknown>;
@@ -169,12 +171,45 @@ async function patchAccount(id: string, patch: Json) {
   if (error) throw error;
 }
 
-async function restoreRows(accountId: string, ids?: string[]) {
-  let q = db.from('junk_emails').select('id,mail_ref,mail_state').eq('mail_account_id', accountId).eq('status', 'restoring').order('restore_requested_at').limit(50);
+interface WaitingRow {
+  id: string;
+  mail_ref: Ref | null;
+  mail_state: string | null;
+  sender: string | null;
+  sender_name: string | null;
+  subject: string | null;
+  body: string | null;
+  body_type: string | null;
+  received_at: string | null;
+  message_id: string | null;
+}
+
+async function restoreRows(a: AccountRow, ids?: string[]): Promise<RestoreRow[]> {
+  let q = db
+    .from('junk_emails')
+    .select('id,mail_ref,mail_state,sender,sender_name,subject,body,body_type,received_at,message_id')
+    .eq('mail_account_id', a.id)
+    .eq('status', 'restoring')
+    .order('restore_requested_at')
+    .limit(50);
   if (ids?.length) q = q.in('id', ids);
   const { data, error } = await q;
   if (error) throw error;
-  return (data ?? []) as { id: string; mail_ref: Ref | null; mail_state: string | null }[];
+  return ((data ?? []) as WaitingRow[]).map((r) => ({
+    id: r.id,
+    mail_ref: r.mail_ref,
+    mail_state: r.mail_state,
+    email: {
+      to: a.address,
+      from: r.sender ?? '',
+      fromName: r.sender_name ?? '',
+      subject: r.subject ?? '',
+      body: r.body ?? '',
+      bodyType: r.body_type === 'text' ? 'text' : 'html',
+      receivedAt: r.received_at ?? new Date().toISOString(),
+      messageId: r.message_id ?? '',
+    },
+  }));
 }
 
 async function restoreDone(id: string, ok: boolean, ref: Ref | null, error: string) {
@@ -191,6 +226,7 @@ interface RunResult {
   checked?: number;
   caught?: number;
   trashed?: number;
+  deleted?: number;
   restored?: number;
   restoreFailed?: number;
   more?: boolean;
@@ -206,7 +242,7 @@ async function runAccount(id: string, opts: { deadline: number; restoreOnly?: bo
   const out: RunResult = {};
   let mailbox: Mailbox | null = null;
   try {
-    const waiting = await restoreRows(a.id, opts.restoreIds);
+    const waiting = await restoreRows(a, opts.restoreIds);
     const checking = !opts.restoreOnly && a.enabled && a.folders.length > 0;
     if (!waiting.length && !checking) return out;
     mailbox = await mailboxFor(a);

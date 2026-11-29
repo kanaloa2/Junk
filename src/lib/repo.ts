@@ -25,8 +25,8 @@ export interface EmailFull extends EmailRow {
   restored_at: string | null;
   /** Set when Junk caught it in one of your mail accounts itself. */
   mail_account_id: string | null;
-  /** left: still where it arrived. trashed: in the account's trash. inbox: moved back. */
-  mail_state: 'left' | 'trashed' | 'inbox' | null;
+  /** left: still where it arrived. trashed: in the account's trash. deleted: gone from the mailbox. inbox: back in the inbox. */
+  mail_state: 'left' | 'trashed' | 'deleted' | 'inbox' | null;
 }
 
 export interface Keyword {

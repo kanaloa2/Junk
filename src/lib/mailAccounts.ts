@@ -91,7 +91,7 @@ export function removeMailAccount(accountId: string) {
 }
 
 export function checkMailNow(accountId: string) {
-  return call<{ busy?: boolean; checked?: number; caught?: number; trashed?: number; restored?: number }>({ action: 'check', accountId });
+  return call<{ busy?: boolean; checked?: number; caught?: number; trashed?: number; deleted?: number; restored?: number }>({ action: 'check', accountId });
 }
 
 /** Moves restored emails that came from a mail account back to its inbox. */

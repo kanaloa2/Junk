@@ -1,6 +1,6 @@
 // A Gmail, iCloud or other IMAP mailbox, signed in with an app password. The edge function passes in
 // an ImapFlow client and a MIME parser (postal-mime), so this file has no server-only imports.
-import { MailError, bareAddress, type Cursor, type Folder, type MailMessage, type Mailbox, type Ref } from './mailCheck';
+import { GoneError, MailError, bareAddress, type Cursor, type Folder, type MailMessage, type Mailbox, type Ref, type SavedEmail } from './mailCheck';
 
 /** The parts of ImapFlow this uses. */
 export interface ImapClient {
@@ -15,6 +15,9 @@ export interface ImapClient {
   search(query: Record<string, unknown>, options: { uid: true }): Promise<number[] | false>;
   fetchAll(range: string | number[], query: Record<string, unknown>, options: { uid: true }): Promise<FetchedMessage[]>;
   messageMove(range: string | number[], destination: string, options: { uid: true }): Promise<false | { uidMap?: Map<number, number> }>;
+  /** Flags as deleted and expunges. */
+  messageDelete(range: string | number[], options: { uid: true }): Promise<boolean>;
+  append(path: string, content: string | Uint8Array, flags?: string[], idate?: Date): Promise<false | { destination?: string; uid?: number; uidValidity?: bigint | number }>;
 }
 
 export interface FetchedMessage {
@@ -195,7 +198,7 @@ export class ImapMailbox implements Mailbox {
     const from = String(ref.folder);
     return this.withFolder(from, async () => {
       const uid = await this.locate(ref);
-      if (uid === null) throw new MailError(missing);
+      if (uid === null) throw new GoneError(missing);
       const r = await this.client.messageMove([uid], dest, { uid: true });
       if (!r) throw new MailError(`The mail server wouldn’t move it to ${dest}.`);
       const s = await this.client.status(dest, { uidValidity: true });
@@ -205,6 +208,32 @@ export class ImapMailbox implements Mailbox {
 
   async trash(ref: Ref): Promise<Ref> {
     return this.move(ref, await this.trashFolder(), 'It’s no longer in that folder.');
+  }
+
+  /** Deleting an email in the trash folder removes it for good (on Gmail too). */
+  async purge(ref: Ref): Promise<void> {
+    await this.withFolder(String(ref.folder), async () => {
+      const uid = await this.locate(ref);
+      if (uid === null) throw new GoneError('It’s no longer in the trash.');
+      const ok = await this.client.messageDelete([uid], { uid: true });
+      if (!ok) throw new MailError('The mail server wouldn’t delete it from the trash.');
+    });
+  }
+
+  async recreate(email: SavedEmail): Promise<Ref> {
+    await this.open();
+    const when = new Date(email.receivedAt);
+    const date = isNaN(when.getTime()) ? new Date() : when;
+    const raw = buildMime(email, date);
+    let r;
+    try {
+      r = await this.client.append('INBOX', raw, [], date);
+    } catch (e) {
+      throw friendlyImapError(e);
+    }
+    if (!r) throw new MailError('The mail server wouldn’t add it to the inbox.');
+    const s = r.uidValidity === undefined ? await this.client.status('INBOX', { uidValidity: true }) : { uidValidity: r.uidValidity };
+    return { folder: 'INBOX', uid: r.uid ?? 0, uidValidity: String(s.uidValidity ?? ''), messageId: messageIdOf(email) };
   }
 
   async toInbox(ref: Ref): Promise<Ref> {
@@ -217,4 +246,44 @@ export class ImapMailbox implements Mailbox {
     this.connected = false;
     await this.client.logout().catch(() => this.client.close?.());
   }
+}
+
+const ASCII = /^[\x20-\x7e]*$/;
+
+/** A header value, RFC 2047 encoded when it isn't plain ASCII. */
+function headerText(s: string): string {
+  const clean = s.replace(/[\r\n]+/g, ' ');
+  return ASCII.test(clean) ? clean : `=?UTF-8?B?${base64(clean)}?=`;
+}
+
+function base64(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function messageIdOf(email: SavedEmail): string {
+  const id = (email.messageId ?? '').trim();
+  return /^<[^<>\s]+@[^<>\s]+>$/.test(id) ? id : '';
+}
+
+/** A simple one-part email with the saved sender, subject, date, Message-ID and body. */
+export function buildMime(email: SavedEmail, date: Date): string {
+  const clean = (email.fromName ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const name = !clean ? '' : ASCII.test(clean) ? `"${clean.replace(/["\\]/g, '\\$&')}" ` : `${headerText(clean)} `;
+  const id = messageIdOf(email) || `<junk-restored-${date.getTime()}-${Math.random().toString(36).slice(2)}@junk.local>`;
+  const body = base64(email.body ?? '').replace(/.{1,76}/g, '$&\r\n');
+  return [
+    `From: ${name}<${email.from || 'unknown@unknown.invalid'}>`,
+    ...(email.to ? [`To: <${email.to}>`] : []),
+    `Subject: ${headerText(email.subject ?? '')}`,
+    `Date: ${date.toUTCString().replace('GMT', '+0000')}`,
+    `Message-ID: ${id}`,
+    'MIME-Version: 1.0',
+    `Content-Type: ${email.bodyType === 'text' ? 'text/plain' : 'text/html'}; charset=utf-8`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    body,
+  ].join('\r\n');
 }

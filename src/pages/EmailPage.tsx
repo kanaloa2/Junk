@@ -107,6 +107,7 @@ export function EmailPage() {
             )}
             {email.status === 'junk' && email.mail_state === 'left' && <span className="muted small">The original is still in your mailbox.</span>}
             {email.status === 'junk' && email.mail_state === 'trashed' && <span className="muted small">The original is in the account’s trash.</span>}
+            {email.status === 'junk' && email.mail_state === 'deleted' && <span className="muted small">The original was deleted. Restore puts a copy back in the inbox.</span>}
             {email.status === 'restored' && email.restored_at && <span className="muted small">Restored {longWhen(email.restored_at)}.</span>}
             {email.status === 'failed' && <span className="small">{email.restore_error || 'The restore reported a problem.'}</span>}
           </div>
