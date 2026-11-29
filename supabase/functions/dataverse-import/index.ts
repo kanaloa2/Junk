@@ -203,6 +203,19 @@ async function tick() {
   return data?.length ?? 0;
 }
 
+/** Signs in to Dataverse as Junk's app and asks who it is, to show whether the setup is complete. */
+async function check(tenant: string, envUrl: string): Promise<Json> {
+  try {
+    const token = await dataverseToken(tenant, envUrl);
+    const res = await fetch(`${envUrl}/api/data/v9.2/WhoAmI`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+    if (res.ok) return { signedIn: true, dataverse: true };
+    const detail = ((await res.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? `status ${res.status}`;
+    return { signedIn: true, dataverse: false, error: friendly(detail) };
+  } catch (e) {
+    return { signedIn: false, dataverse: false, error: (e as Error).message };
+  }
+}
+
 // ---------- requests ----------
 
 async function userFrom(req: Request): Promise<string | null> {
@@ -228,6 +241,7 @@ Deno.serve(async (req) => {
         return reply({ ok: true }, 202);
       }
       if (action === 'tick') return reply({ ok: true, restarted: await tick() });
+      if (action === 'check') return reply({ ok: true, ...(await check(String(body.tenantId), String(body.envUrl).replace(/\/+$/, ''))) });
       return reply({ ok: false, error: 'Unknown action.' }, 400);
     }
 
@@ -235,6 +249,7 @@ Deno.serve(async (req) => {
     if (!userId) return reply({ ok: false, error: 'Sign in to Junk first.' }, 401);
 
     if (action === 'status') return reply({ ok: true, ready: !!CLIENT_SECRET, vapidPublicKey: VAPID_PUBLIC });
+    if (action === 'check') return reply({ ok: true, ...(await check(String(body.tenantId), String(body.envUrl).replace(/\/+$/, '').toLowerCase())) });
 
     if (action === 'start') {
       if (!CLIENT_SECRET) return reply({ ok: false, error: 'The server import isn’t set up yet: Junk’s client secret is missing.' }, 409);
