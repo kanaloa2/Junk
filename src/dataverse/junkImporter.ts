@@ -257,7 +257,7 @@ export interface Source {
   whitelist: Json[];
 }
 
-async function readTable(c: DataverseConfig, meta: TableMeta, columns: string[], deps: DvDeps, since?: string, expand?: string): Promise<Json[]> {
+async function readTable(c: DataverseConfig, meta: TableMeta, columns: string[], deps: DvDeps, since?: string, expand?: string, onPage?: (rowsSoFar: number) => void): Promise<Json[]> {
   const props = new Set([meta.primaryId, meta.primaryName, ...columns.filter(Boolean).map((col) => propFor(meta, col))]);
   const has = (n: string) => meta.columns.some((col) => col.name === n);
   if (has('createdon')) props.add('createdon');
@@ -268,7 +268,7 @@ async function readTable(c: DataverseConfig, meta: TableMeta, columns: string[],
   const parts = [`$select=${[...props].filter(Boolean).join(',')}`];
   if (filters.length) parts.push(`$filter=${filters.join(' and ')}`);
   if (expand) parts.push(`$expand=${expand}`);
-  return dvGetAll(c, `${meta.entitySet}?${parts.join('&')}`, deps);
+  return dvGetAll(c, `${meta.entitySet}?${parts.join('&')}`, deps, onPage);
 }
 
 /**
@@ -288,9 +288,12 @@ export async function fetchSource(c: DataverseConfig, m: Mapping, metas: Metas, 
     out.whitelist = await readTable(c, metas.whitelist, Object.values(m.whitelist) as string[], deps);
   }
   if (metas.email) {
-    say(opts.since ? 'Reading new and changed emails…' : 'Reading emails…');
+    const reading = opts.since ? 'Reading new and changed emails…' : 'Reading emails…';
+    say(reading);
     const expand = m.keywordLink && metas.keyword ? `${m.keywordLink}($select=${metas.keyword.primaryId},${metas.keyword.primaryName})` : undefined;
-    out.emails = await readTable(c, metas.email, Object.values(m.email) as string[], deps, opts.since, expand);
+    out.emails = await readTable(c, metas.email, Object.values(m.email) as string[], deps, opts.since, expand, (n) =>
+      say(`${reading} ${n.toLocaleString()} so far`),
+    );
   }
   return out;
 }
