@@ -16,10 +16,6 @@ const ADD_BODY_OWN = `{
 const ADD_REPLY = `{ "ok": true, "action": "delete", "reason": "matched",
   "id": "…", "keywords": ["casino"], "whitelisted": false }`;
 
-const PENDING_REPLY = `{ "ok": true, "emails": [ { "id": "…", "account": "tamara.kirkland@live.com",
-  "from": "news@shop.com", "fromName": "Shop", "subject": "Your order",
-  "body": "<html>…", "receivedAt": "…",
-  "restoreSubject": "Your order", "restoreBody": "<html>…" } ] }`;
 
 /** Settings → Power Automate: API keys and the addresses the flows call. */
 export function PowerAutomatePanel() {
@@ -38,14 +34,12 @@ export function PowerAutomatePanel() {
     ['POST', `${API_BASE}/api/junk`, 'Send each email from a junk folder. Junk checks the whitelist and your keywords and answers "delete" (saved, matched a keyword) or "keep" (whitelisted, or no keyword matched).'],
     ['GET', `${API_BASE}/api/whitelist?email=someone@example.com`, 'Is this sender on the whitelist? Answers { "whitelisted": true }.'],
     ['GET', `${API_BASE}/api/keywords`, 'Your active keywords, if the flow wants to match them itself.'],
-    ['GET', `${API_BASE}/api/restore/pending?account=chris.browning@live.com`, 'Emails you chose to restore that are waiting for the restore flow.'],
-    ['POST', `${API_BASE}/api/restore/done`, 'Tell Junk an email was put back: { "id": "…", "ok": true }, or { "id": "…", "ok": false, "error": "why" }.'],
   ];
 
   return (
     <section className="panel" id="power-automate">
       <h2>Power Automate</h2>
-      <p className="muted">Your flows call these addresses with an API key in a header named x-junk-key. Keep the key private: anyone with it can add emails and read the restore queue.</p>
+      <p className="muted">Your flows call these addresses with an API key in a header named x-junk-key. Keep the key private: anyone with it can add emails and read your keywords and whitelist.</p>
 
       {error && (
         <p className="field-error" role="alert">
@@ -162,30 +156,6 @@ export function PowerAutomatePanel() {
         <p className="muted small">The flow no longer needs to check keywords or count them. Junk does both. If the flow passes its own "keywords": ["…"], those count too.</p>
       </details>
 
-      <details className="howto">
-        <summary>Restoring: add a second flow</summary>
-        <p className="muted small">
-          Junk can’t move mail back into Outlook itself, because the original was deleted. So a small flow sends a copy back to the mailbox instead.
-        </p>
-        <ol>
-          <li>
-            Trigger: <strong>Recurrence</strong>, every 15 minutes (or a button flow if you’d rather run it yourself).
-          </li>
-          <li>
-            <strong>HTTP</strong> GET <code>{API_BASE}/api/restore/pending?account=chris.browning@live.com</code> with the <code>x-junk-key</code> header. Then <strong>Parse JSON</strong>.
-          </li>
-          <li>
-            <strong>Apply to each</strong> of <code>emails</code>: Outlook.com <strong>Send an email (V2)</strong> to the mailbox (<code>account</code>), Subject <code>restoreSubject</code>, Body{' '}
-            <code>restoreBody</code>, Importance Normal. Optionally set Reply To to <code>from</code>, so replying reaches the original sender.
-          </li>
-          <li>
-            Then <strong>HTTP</strong> POST <code>{API_BASE}/api/restore/done</code> with the header and the body <code>{'{ "id": "@{items(\'Apply_to_each\')?[\'id\']}", "ok": true }'}</code>.
-          </li>
-          <li>Do the same for Tamara’s mailbox with her account connection and ?account=tamara.kirkland@live.com.</li>
-        </ol>
-        <p className="muted small">Pending emails come back once Junk hears they were sent, so a run that fails partway just tries the rest next time.</p>
-        <pre className="code">{PENDING_REPLY}</pre>
-      </details>
     </section>
   );
 }

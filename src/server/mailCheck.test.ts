@@ -267,6 +267,15 @@ describe('GraphMailbox', () => {
     expect(calls.filter((c) => c.startsWith('POST https://graph')).length).toBe(3);
   });
 
+  it('treats an Outlook id this mailbox can’t read as a missing email', async () => {
+    const fn = (async (input: RequestInfo | URL) =>
+      /oauth2/.test(String(input))
+        ? Response.json({ access_token: 'acc' })
+        : new Response(JSON.stringify({ error: { code: 'ErrorInvalidIdMalformed', message: 'Id is malformed.' } }), { status: 400 })) as typeof fetch;
+    const mb = new GraphMailbox(APP, 'r', async () => {}, fn);
+    await expect(mb.toInbox({ folder: '', id: 'AQMk-old-id' })).rejects.toBeInstanceOf(GoneError);
+  });
+
   it('deletes from Deleted Items and puts a copy in the inbox as received, unread mail', async () => {
     const bodies: Record<string, unknown>[] = [];
     const { fn, calls } = fakeFetch([

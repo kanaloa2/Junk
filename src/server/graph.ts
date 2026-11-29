@@ -112,7 +112,7 @@ export class GraphMailbox implements Mailbox {
     if (!res.ok) {
       const err = body.error ?? {};
       if (res.status === 401) throw new MailError('Microsoft wants you to sign in to this Outlook account again.', true);
-      if (res.status === 404 || err.code === 'ErrorItemNotFound') throw new GoneError('That email or folder isn’t in this mailbox any more.');
+      if (res.status === 404 || err.code === 'ErrorItemNotFound' || err.code === 'ErrorInvalidIdMalformed') throw new GoneError('That email or folder isn’t in this mailbox any more.');
       throw new MailError(`Outlook said: ${err.message || err.code || res.status}`);
     }
     return body;
