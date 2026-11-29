@@ -61,10 +61,14 @@ const withKeywords = <T extends Raw>(r: T) => {
   return { ...rest, keywordIds: (junk_email_keywords ?? []).map((k) => k.keyword_id) };
 };
 
-/** A search term made safe for PostgREST's or=(…) filter. */
-export function ilikeTerm(q: string): string {
-  const escaped = q.replace(/[\\%_]/g, (c) => `\\${c}`).replace(/"/g, '\\"');
-  return `"%${escaped}%"`;
+/** A contains pattern quoted for PostgREST's or=(…) filter. */
+export function orTerm(word: string): string {
+  return `"${likePattern(word).replace(/"/g, '\\"')}"`;
+}
+
+/** A "contains" pattern for a search word, with LIKE's wildcards in it taken literally. */
+export function likePattern(word: string): string {
+  return `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 }
 
 export async function listEmails(f: EmailFilter, offset: number, limit: number): Promise<{ rows: EmailRow[]; total: number }> {
@@ -77,8 +81,14 @@ export async function listEmails(f: EmailFilter, offset: number, limit: number):
   if (f.from) q = q.gte('received_at', dayStartIso(f.from));
   if (f.to) q = q.lt('received_at', dayEndIso(f.to));
   for (const word of f.q.trim().split(/\s+/).filter(Boolean)) {
-    const t = ilikeTerm(word);
-    q = q.or(`subject.ilike.${t},sender.ilike.${t},sender_name.ilike.${t},body.ilike.${t}`);
+    const w = word.toLowerCase();
+    // search_text is a lowercased plain-text copy of the subject, sender and body, with a trigram index.
+    // The index needs 3 or more characters, so a shorter word only looks at the subject and sender.
+    if (w.length >= 3) q = q.like('search_text', likePattern(w));
+    else {
+      const t = orTerm(w);
+      q = q.or(`subject.ilike.${t},sender.ilike.${t},sender_name.ilike.${t}`);
+    }
   }
   const { data, error, count } = await q.order('received_at', { ascending: false }).order('id').range(offset, offset + limit - 1);
   if (error) throw error;
