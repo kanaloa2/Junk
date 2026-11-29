@@ -2,7 +2,7 @@
 
 Advanced junk email filter for Chris’s and Tamara’s Outlook.com mailboxes.
 
-A Power Automate flow sends every email in each junk folder to Junk. Junk checks the whitelist and the keywords, saves the email if a keyword matches, and tells the flow to delete it or keep it. In the app you can search the saved emails, see which keywords catch the most mail, read an email, and restore it. Restoring adds the sender to the whitelist so the flow leaves their mail alone next time.
+Junk checks your mailboxes itself (Settings, Mail accounts), or a Power Automate flow sends every email in each junk folder to Junk. Junk checks the whitelist and the keywords, saves the email if a keyword matches, and tells the flow to delete it or keep it. In the app you can search the saved emails, see which keywords catch the most mail, read an email, and restore it. Restoring adds the sender to the whitelist so the flow leaves their mail alone next time.
 
 - App: https://junk.cjbrowning7.workers.dev (also https://kanaloa2.github.io/Junk/, without the API)
 - Database: the shared Supabase project, tables starting with `junk_` (see `supabase/migrations`)
@@ -41,6 +41,25 @@ The server reads Dataverse as Junk's Entra app, not as you, so it needs:
 2. Junk's app added to the Dataverse environment as an application user, with a security role that can read the junk email, keyword and whitelist tables.
 
 The function bundles the shared import code: after changing `src/server/importJob.ts` or what it uses, run `npm run build:function` and redeploy the function.
+
+## Mail accounts
+
+Settings, Mail accounts lets Junk check mailboxes itself, in place of the Power Automate flow. Add an Outlook account by signing in with Microsoft, or a Gmail, iCloud or other IMAP account with an app password (Gmail: turn on 2-Step Verification and make an app password; iCloud: make an app-specific password at account.apple.com). Then pick the folders to watch. Junk starts each folder from now, so mail that was already there is left alone.
+
+Every 5 minutes a database schedule (`junk-mail-check`) calls the `mail-accounts` edge function, which reads new mail in each watched folder. An email from a sender who isn't whitelisted, with a keyword in its sender, subject or body, is saved and linked to the keywords. **Delete matches** starts off for every account: while it's off the original stays where it is. Turned on, the original goes to that account's trash (Deleted Items in Outlook).
+
+Restoring a saved email from a mail account whitelists the sender and moves the original back to that account's inbox, as long as it's still in the trash or the folder it came from. Emails from mail accounts aren't sent to the Power Automate restore flow. Turn off the Power Automate flow for a mailbox once Junk checks it, so the same mail isn't handled twice.
+
+Sign-ins (Outlook refresh tokens, app passwords) are kept in Supabase Vault as `junk_mail_<account id>` and never sent to the app.
+
+Outlook sign-in uses Junk's Entra app (or `MS_MAIL_CLIENT_ID` and `MS_MAIL_CLIENT_SECRET`, if set), which needs:
+
+1. Supported account types including personal Microsoft accounts.
+2. A Web redirect URI `https://hpyjxwmfxjopbvojagqe.supabase.co/functions/v1/mail-accounts`.
+3. Delegated Microsoft Graph permissions `offline_access`, `User.Read` and `Mail.ReadWrite`.
+4. A client secret, saved as the edge function secret `DATAVERSE_CLIENT_SECRET` (shared with the Dataverse import) or `MS_MAIL_CLIENT_SECRET`.
+
+After changing `src/server/mailCheck.ts`, `graph.ts` or `imap.ts`, run `npm run build:function` and redeploy `mail-accounts` (with JWT verification off: it checks the user itself, and Microsoft's sign-in comes back to it).
 
 ## Development
 

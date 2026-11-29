@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '../auth/AuthGate';
 import { Modal } from '../components/Modal';
+import { MailAccountsPanel } from '../components/MailAccountsPanel';
 import { PowerAutomatePanel } from '../components/PowerAutomatePanel';
 import { DataversePanel } from '../dataverse/DataversePanel';
 import { supabase } from '../supabase';
@@ -16,7 +17,7 @@ export function SettingsPage() {
         <p>
           Signed in as <strong>{session.user.email}</strong>
         </p>
-        <p className="muted small">Junk keeps the emails for both mailboxes in this one account.</p>
+        <p className="muted small">Junk keeps the emails for all your mailboxes in this one account.</p>
         <div className="row-actions">
           <ChangePassword />
           <button className="btn btn-ghost" onClick={signOut}>
@@ -24,6 +25,8 @@ export function SettingsPage() {
           </button>
         </div>
       </section>
+
+      <MailAccountsPanel />
 
       <DataversePanel />
 

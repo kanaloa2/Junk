@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { cancelRestore, getEmail, listKeywords, requestRestore, type EmailFull, type Keyword } from '../lib/repo';
+import { cancelRestore, getEmail, listKeywords, restoreEmails, type EmailFull, type Keyword } from '../lib/repo';
 import { longWhen, plural } from '../lib/format';
 import { Empty, StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
@@ -56,11 +56,10 @@ export function EmailPage() {
 
   async function restore() {
     if (!email) return;
-    if (!confirm(`Restore this email to ${email.account || 'its mailbox'}?\n\n${email.sender || 'The sender'} will be added to the whitelist so your flow leaves their mail alone.`)) return;
+    if (!confirm(`Restore this email to ${email.account ? `the inbox of ${email.account}` : 'its inbox'}?\n\n${email.sender || 'The sender'} will be added to the whitelist so Junk leaves their mail alone.`)) return;
     setBusy(true);
     try {
-      const r = await requestRestore([email.id]);
-      toast(r.queued ? `Queued to restore.${r.whitelisted.length ? ` ${r.whitelisted[0]} is now on the whitelist.` : ''}` : 'This email was already restored.');
+      toast(await restoreEmails([email.id]));
       await load();
     } catch (e) {
       setError(`Couldn’t restore: ${(e as Error).message}`);
@@ -103,9 +102,13 @@ export function EmailPage() {
           </dl>
           <div className="mail-status">
             <StatusPill status={email.status} />
-            {email.status === 'restoring' && <span className="muted small">Waiting for your restore flow to send it back.</span>}
+            {email.status === 'restoring' && (
+              <span className="muted small">{email.mail_account_id ? 'Moving it back to the inbox.' : 'Waiting for your restore flow to send it back.'}</span>
+            )}
+            {email.status === 'junk' && email.mail_state === 'left' && <span className="muted small">The original is still in your mailbox.</span>}
+            {email.status === 'junk' && email.mail_state === 'trashed' && <span className="muted small">The original is in the account’s trash.</span>}
             {email.status === 'restored' && email.restored_at && <span className="muted small">Restored {longWhen(email.restored_at)}.</span>}
-            {email.status === 'failed' && <span className="small">{email.restore_error || 'The restore flow reported a problem.'}</span>}
+            {email.status === 'failed' && <span className="small">{email.restore_error || 'The restore reported a problem.'}</span>}
           </div>
           <div className="row-actions">
             {(email.status === 'junk' || email.status === 'failed') && (

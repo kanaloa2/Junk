@@ -1,0 +1,199 @@
+// Checking a mail account's watched folders, and putting restored mail back, for the mail-accounts
+// edge function. Provider details (Microsoft Graph, IMAP) live in graph.ts and imap.ts behind the
+// Mailbox interface, so this file can be tested without a real mailbox.
+
+export interface Folder {
+  /** Graph folder id, or IMAP path. */
+  id: string;
+  name: string;
+  /** junk, inbox, trash, sent, drafts, archive, all or '' */
+  special?: string;
+}
+
+/** Where an email is in its mailbox. Graph: { folder, id }. IMAP: { folder, uid, uidValidity, messageId }. */
+export type Ref = Record<string, string | number>;
+
+/** Where a folder was read up to. Graph: { since, seen }. IMAP: { uidValidity, lastUid }. */
+export type Cursor = Record<string, unknown>;
+
+export interface MailMessage {
+  ref: Ref;
+  /** The cursor once this message is handled. */
+  after: Cursor;
+  messageId: string;
+  from: string;
+  fromName: string;
+  subject: string;
+  body: string;
+  bodyType: 'html' | 'text';
+  receivedAt: string;
+}
+
+export interface Mailbox {
+  folders(): Promise<Folder[]>;
+  /** A cursor at the end of the folder, so only mail that arrives later is read. */
+  start(folder: Folder): Promise<Cursor>;
+  /** Mail that arrived after the cursor, oldest first. more is true when there may be more. */
+  fetchNew(folder: Folder, cursor: Cursor, limit: number): Promise<{ messages: MailMessage[]; more: boolean; cursor?: Cursor }>;
+  trash(ref: Ref): Promise<Ref>;
+  toInbox(ref: Ref): Promise<Ref>;
+  close(): Promise<void>;
+}
+
+export interface SaveResult {
+  action: 'delete' | 'keep';
+  reason: string;
+  id?: string;
+  mailState?: string | null;
+}
+
+export interface MailStore {
+  save(email: Omit<MailMessage, 'ref' | 'after'>, ref: Ref): Promise<SaveResult>;
+  moved(emailId: string, ref: Ref, state: 'trashed' | 'inbox'): Promise<void>;
+  saveCursor(folderId: string, cursor: Cursor): Promise<void>;
+}
+
+export interface Account {
+  id: string;
+  address: string;
+  folders: Folder[];
+  cursors: Record<string, Cursor>;
+  delete_matches: boolean;
+}
+
+export interface CheckResult {
+  checked: number;
+  caught: number;
+  trashed: number;
+  /** True when a folder still had mail waiting when time ran out. */
+  more: boolean;
+}
+
+/**
+ * Reads new mail in each watched folder. A match is saved as junk; with delete_matches on, the
+ * original goes to the trash. The cursor moves past each email only once it's handled, so a run that
+ * stops halfway picks up where it left off, and the database's duplicate check keeps it from saving
+ * the same email twice.
+ */
+export async function checkAccount(
+  account: Account,
+  mailbox: Mailbox,
+  store: MailStore,
+  opts: { timeUp: () => boolean; batch?: number },
+): Promise<CheckResult> {
+  const out: CheckResult = { checked: 0, caught: 0, trashed: 0, more: false };
+  const batch = opts.batch ?? 20;
+  for (const folder of account.folders) {
+    let cursor = account.cursors[folder.id];
+    if (!cursor) {
+      // Newly watched: start from now, so mail already there is left alone.
+      cursor = await mailbox.start(folder);
+      account.cursors[folder.id] = cursor;
+      await store.saveCursor(folder.id, cursor);
+      continue;
+    }
+    for (;;) {
+      if (opts.timeUp()) {
+        out.more = true;
+        return out;
+      }
+      const page = await mailbox.fetchNew(folder, cursor, batch);
+      for (const m of page.messages) {
+        const { ref, after, ...email } = m;
+        const r = await store.save(email, ref);
+        out.checked++;
+        if (r.action === 'delete' && r.id) {
+          if (r.reason === 'matched') out.caught++;
+          if (account.delete_matches && r.mailState !== 'trashed') {
+            const moved = await mailbox.trash(ref);
+            await store.moved(r.id, moved, 'trashed');
+            out.trashed++;
+          }
+        }
+        cursor = after;
+        account.cursors[folder.id] = cursor;
+        await store.saveCursor(folder.id, cursor);
+      }
+      if (page.cursor) {
+        cursor = page.cursor;
+        account.cursors[folder.id] = cursor;
+        await store.saveCursor(folder.id, cursor);
+      }
+      if (!page.more || !page.messages.length) break;
+    }
+  }
+  return out;
+}
+
+export interface RestoreRow {
+  id: string;
+  mail_ref: Ref | null;
+  mail_state: string | null;
+}
+
+/** Moves each email's original back to the account's inbox. Answers the ones that couldn't be, with why. */
+export async function restoreToInbox(
+  rows: RestoreRow[],
+  mailbox: Mailbox,
+  done: (id: string, ok: boolean, ref: Ref | null, error: string) => Promise<void>,
+): Promise<{ restored: number; failed: number }> {
+  let restored = 0;
+  let failed = 0;
+  for (const row of rows) {
+    if (!row.mail_ref) {
+      await done(row.id, false, null, 'Junk doesn’t know where this email is in your mailbox.');
+      failed++;
+      continue;
+    }
+    if (row.mail_state === 'inbox') {
+      await done(row.id, true, row.mail_ref, '');
+      restored++;
+      continue;
+    }
+    try {
+      const ref = await mailbox.toInbox(row.mail_ref);
+      await done(row.id, true, ref, '');
+      restored++;
+    } catch (e) {
+      await done(row.id, false, null, errorMessage(e));
+      failed++;
+    }
+  }
+  return { restored, failed };
+}
+
+export class MailError extends Error {
+  /** True when the account needs signing in again (or a new app password). */
+  signin: boolean;
+  constructor(message: string, signin = false) {
+    super(message);
+    this.signin = signin;
+  }
+}
+
+export function errorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === 'object') {
+    const o = e as { message?: unknown };
+    if (typeof o.message === 'string') return o.message;
+    try {
+      return JSON.stringify(e);
+    } catch {
+      /* fall through */
+    }
+  }
+  return String(e);
+}
+
+/** Lowercased bare address from "Name <a@b.com>" or "a@b.com". */
+export function bareAddress(s: string): string {
+  const m = /<([^<>\s]+@[^<>\s]+)>/.exec(s) ?? /([^\s<>"',;]+@[^\s<>"',;]+)/.exec(s);
+  return (m ? m[1] : s).trim().toLowerCase();
+}
+
+const JUNK_NAMES = /^(junk|junk e-?mail|junk mail|spam|bulk mail|\[gmail\]\/spam)$/i;
+
+/** The folder to watch by default: the junk or spam folder. */
+export function defaultFolder(folders: Folder[]): Folder | undefined {
+  return folders.find((f) => f.special === 'junk') ?? folders.find((f) => JUNK_NAMES.test(f.id) || JUNK_NAMES.test(f.name));
+}
