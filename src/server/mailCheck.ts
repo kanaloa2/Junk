@@ -288,3 +288,44 @@ const JUNK_NAMES = /^(junk|junk e-?mail|junk mail|spam|bulk mail|\[gmail\]\/spam
 export function defaultFolder(folders: Folder[]): Folder | undefined {
   return folders.find((f) => f.special === 'junk') ?? folders.find((f) => JUNK_NAMES.test(f.id) || JUNK_NAMES.test(f.name));
 }
+
+/** What one account's part of a scan came to, for the notification when it's done. */
+export interface ScanLine {
+  address: string;
+  folders: string[];
+  checked: number;
+  caught: number;
+  deleted: number;
+  error?: string;
+  /** Another check was already working on it. */
+  busy?: boolean;
+  /** Time ran out before it got through everything. */
+  more?: boolean;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+/**
+ * The notification for a finished scan: a summary line, then a line for each account with the
+ * folders it checked and what it found. rescan: the mail already in the folders (as for a new keyword).
+ */
+export function scanMessage(lines: ScanLine[], rescan: boolean): { title: string; body: string } {
+  const checked = lines.reduce((n, l) => n + l.checked, 0);
+  const caught = lines.reduce((n, l) => n + l.caught, 0);
+  const deleted = lines.reduce((n, l) => n + l.deleted, 0);
+  const failed = lines.filter((l) => l.error).length;
+  const what = rescan ? 'email' : 'new email';
+  const title = failed ? `Junk scan done, ${count(failed, 'account')} with a problem` : rescan ? 'Junk keyword scan done' : 'Junk scan done';
+  const summary = !lines.length
+    ? 'No accounts have folders to watch.'
+    : caught
+      ? `Caught ${caught.toLocaleString('en-US')} of ${count(checked, what)}${deleted ? `, deleted ${deleted.toLocaleString('en-US')}` : ''}.`
+      : `Checked ${count(checked, what)}, nothing caught.`;
+  const rows = lines.map((l) => {
+    const name = `${l.address.split('@')[0]} (${l.folders.join(', ') || 'no folders'})`;
+    if (l.error) return `${name}: couldn’t check. ${l.error}`;
+    if (l.busy) return `${name}: already being checked, new matches show in Junk.`;
+    return `${name}: ${l.checked.toLocaleString('en-US')} checked, ${l.caught.toLocaleString('en-US')} caught${l.more ? ', more next check' : ''}.`;
+  });
+  return { title, body: [summary, ...rows].join('\n').slice(0, 1500) };
+}

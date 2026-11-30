@@ -96,25 +96,32 @@ export function checkMailNow(accountId: string) {
   return call<{ busy?: boolean; checked?: number; caught?: number; trashed?: number; deleted?: number; restored?: number }>({ action: 'check', accountId });
 }
 
-export interface ScanResult {
-  /** How many accounts were checked. */
+export interface ScanStart {
+  /** How many accounts the server is scanning. */
   accounts: number;
-  checked: number;
-  caught: number;
-  deleted: number;
-  /** Accounts Junk was already checking. */
-  busy: number;
-  errors: string[];
+  started: boolean;
+  /** Whether a device has notifications on, so one will say when it's done. */
+  notify: boolean;
 }
 
-/** Checks every connected account for new mail now, the same check the 5 minute one makes. */
+/**
+ * Starts a check of every connected account for new mail on the server, the same check the 5 minute
+ * one makes. It keeps going with Junk closed and sends a notification with the results.
+ */
 export function scanAllNow() {
-  return call<ScanResult>({ action: 'scan' });
+  return call<ScanStart>({ action: 'scan' });
 }
 
-/** Starts a check of the mail already in every account's watched folders, as when a keyword is added. Answers how many accounts. */
-export async function rescanAll(): Promise<number> {
-  return (await call<{ accounts: number }>({ action: 'scan', rescan: true })).accounts;
+/** Starts a check of the mail already in every account's watched folders on the server, as when a keyword is added. */
+export function rescanAll() {
+  return call<ScanStart>({ action: 'scan', rescan: true });
+}
+
+/** The toast for a scan that started: where the results will come. */
+export function scanStartedText(r: ScanStart, what = 'Scanning'): string {
+  if (!r.started) return 'No connected account has folders to watch yet. Add them in Settings under Mail accounts.';
+  const where = `${what} ${r.accounts === 1 ? '1 account' : `${r.accounts} accounts`} on the server, so you can close Junk.`;
+  return r.notify ? `${where} You’ll get a notification when it’s done.` : `${where} Turn on notifications in Settings, under Dataverse, to hear when it’s done.`;
 }
 
 /** Moves restored emails that came from a mail account back to its inbox. */
