@@ -51,6 +51,8 @@ export interface WhitelistEntry {
 export interface EmailFilter {
   q: string;
   account: string;
+  /** Every address saved for that mailbox (its own and its aliases); filters by these when given. */
+  accounts?: string[];
   keyword: string;
   from: string;
   to: string;
@@ -80,7 +82,8 @@ export async function listEmails(f: EmailFilter, offset: number, limit: number):
   const embed = f.keyword ? 'junk_email_keywords!inner(keyword_id)' : 'junk_email_keywords(keyword_id)';
   let q = supabase.from('junk_emails').select(`${LIST},${embed}`, { count: 'exact' });
   if (f.keyword) q = q.eq('junk_email_keywords.keyword_id', f.keyword);
-  if (f.account) q = q.eq('account', f.account);
+  if (f.accounts?.length) q = q.in('account', f.accounts);
+  else if (f.account) q = q.eq('account', f.account);
   if (f.status === 'junk' || !f.status) q = q.in('status', ['junk', 'failed']);
   else if (f.status !== 'all') q = q.eq('status', f.status);
   if (f.from) q = q.gte('received_at', dayStartIso(f.from));
@@ -110,10 +113,28 @@ export async function getEmail(id: string): Promise<EmailFull | null> {
   return data ? (withKeywords(data as unknown as Raw & EmailFull) as EmailFull) : null;
 }
 
-export async function listAccounts(): Promise<{ account: string; emails: number }[]> {
+export interface MailboxCount {
+  /** The mailbox: a connected account's address, or the address emails were saved under. */
+  account: string;
+  emails: number;
+  /** The addresses its emails were saved under: its own and any it also gets mail for. */
+  addresses: string[];
+}
+
+/** Each mailbox with its email count. A connected account's other addresses are counted as part of it. */
+export async function listAccounts(): Promise<MailboxCount[]> {
   const { data, error } = await supabase.rpc('junk_accounts');
   if (error) throw error;
-  return ((data ?? []) as { account: string; emails: number }[]).map((r) => ({ account: r.account, emails: Number(r.emails) }));
+  return ((data ?? []) as { account: string; emails: number; addresses?: string[] | null }[]).map((r) => ({
+    account: r.account,
+    emails: Number(r.emails),
+    addresses: r.addresses?.length ? r.addresses : [r.account],
+  }));
+}
+
+/** The mailbox an email saved under this address belongs to. */
+export function mailboxOf(address: string, mailboxes: MailboxCount[]): string {
+  return mailboxes.find((m) => m.addresses.includes(address))?.account ?? address;
 }
 
 /** Marks emails to be restored (linking each to the connected account for its mailbox) and whitelists their senders. */

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { listAccounts, listEmails, listKeywords, restoreEmails, type EmailFilter, type EmailRow, type Keyword } from '../lib/repo';
+import { listAccounts, listEmails, listKeywords, mailboxOf, restoreEmails, type EmailFilter, type EmailRow, type Keyword, type MailboxCount } from '../lib/repo';
 import { mailboxLabel, plural, shortWhen } from '../lib/format';
 import { RANGES, dateRange, hasFilters, loadSavedFilters, saveFilters, setDate, toggleRange } from '../lib/savedFilters';
 import { StatusPill } from '../components/ui';
@@ -49,14 +49,17 @@ export function EmailsPage() {
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const [accounts, setAccounts] = useState<{ account: string; emails: number }[]>([]);
+  const [accounts, setAccounts] = useState<MailboxCount[]>([]);
+  // A mailbox includes the other addresses its account gets mail for, so filter by all of them.
+  const boxAddresses = accounts.find((a) => a.account === f.account)?.addresses;
+  if (boxAddresses) f.accounts = boxAddresses;
   const [keywords, setKeywords] = useState<Keyword[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [syncable, setSyncable] = useState(false);
   const [canScan, setCanScan] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const key = params.toString();
+  const key = `${params.toString()}|${(f.accounts ?? []).join(',')}`;
   const latest = useRef(key);
 
   const set = (k: string, v: string) => {
@@ -103,6 +106,13 @@ export function EmailsPage() {
       .then((list) => setCanScan(list.some((a) => a.enabled && a.folders.length > 0)))
       .catch(() => setCanScan(false));
   }, [loadSide]);
+
+  // A saved filter for one of a mailbox's other addresses now means that whole mailbox.
+  useEffect(() => {
+    if (!f.account || accounts.some((a) => a.account === f.account)) return;
+    const box = accounts.find((a) => a.addresses.includes(f.account));
+    if (box) set('account', box.account);
+  }, [accounts, f.account]);
 
   // Debounce typing into the search box.
   useEffect(() => {
@@ -216,7 +226,7 @@ export function EmailsPage() {
               All mailboxes
             </button>
             {accounts.map((a) => (
-              <button key={a.account} className={`chip${f.account === a.account ? ' on' : ''}`} aria-pressed={f.account === a.account} onClick={() => set('account', f.account === a.account ? '' : a.account)} title={a.account}>
+              <button key={a.account} className={`chip${f.account === a.account ? ' on' : ''}`} aria-pressed={f.account === a.account} onClick={() => set('account', f.account === a.account ? '' : a.account)} title={a.addresses.join(', ')}>
                 {mailboxLabel(a.account)}
               </button>
             ))}
@@ -308,7 +318,7 @@ export function EmailsPage() {
                 </span>
                 <span className="mail-subject">{r.subject || '(no subject)'}</span>
                 <span className="mail-meta">
-                  {!f.account && accounts.length > 1 && <span className="mail-box">{mailboxLabel(r.account)}</span>}
+                  {!f.account && accounts.length > 1 && <span className="mail-box">{mailboxLabel(mailboxOf(r.account, accounts))}</span>}
                   {r.keywordIds.slice(0, 3).map((id) => (
                     <span key={id} className="kw-tag">
                       {kwById.get(id) ?? '…'}
