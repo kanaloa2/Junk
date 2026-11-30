@@ -32,3 +32,12 @@ describe('mail helpers', () => {
     expect(bodyDoc({ body: '<b>', body_type: 'text' }, false)).toContain('&lt;b&gt;');
   });
 });
+
+describe('mailboxes', () => {
+  it('counts an alias as part of its mailbox', async () => {
+    const { mailboxOf } = await import('./repo');
+    const boxes = [{ account: 'cjbrowning7@outlook.com', emails: 5460, addresses: ['chris.browning@live.com', 'cjbrowning7@outlook.com'] }];
+    expect(mailboxOf('chris.browning@live.com', boxes)).toBe('cjbrowning7@outlook.com');
+    expect(mailboxOf('other@x.com', boxes)).toBe('other@x.com');
+  });
+});
