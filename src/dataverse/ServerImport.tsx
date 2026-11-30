@@ -30,6 +30,10 @@ export function ServerImport(props: {
   getMetas: () => Promise<{ mapping: Mapping; metas: Metas } | undefined>;
   onFinished: (job: ServerJob) => void;
   disabled: boolean;
+  /** Opened from the Emails page's Sync with Dataverse: start a sync here once the server is checked. */
+  autoSync?: boolean;
+  /** Says whether the asked-for sync was started on the server (false: the server isn't set up). */
+  onAutoSync?: (started: boolean) => void;
 }) {
   const [ready, setReady] = useState<boolean | null>(null);
   const [vapid, setVapid] = useState('');
@@ -39,6 +43,7 @@ export function ServerImport(props: {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const reported = useRef('');
+  const autoDone = useRef(false);
 
   useEffect(() => {
     serverStatus()
@@ -91,6 +96,16 @@ export function ServerImport(props: {
       });
       setJob(await latestJob());
     });
+
+  // One tap on the Emails page runs one sync, here on the server, so its count is what it saved.
+  useEffect(() => {
+    if (!props.autoSync || autoDone.current || ready === null) return;
+    autoDone.current = true;
+    if (!ready || !props.lastSyncAt) return props.onAutoSync?.(false);
+    if (job?.status === 'running') return props.onAutoSync?.(true);
+    props.onAutoSync?.(true);
+    start(true);
+  }, [props.autoSync, ready]);
 
   const running = job?.status === 'running';
 
@@ -200,6 +215,12 @@ function JobLine({ job, onCancel }: { job: ServerJob; onCancel: () => void }) {
     return (
       <p className="muted small">
         The server {what.toLowerCase()} was cancelled on {when}, after saving {plural(job.saved_count, 'email')}.
+      </p>
+    );
+  if (job.since && !job.saved_count && !job.skipped_count)
+    return (
+      <p className="success small">
+        Server sync finished on {when}: no new or changed emails in Dataverse since your last sync, and {plural(job.keyword_count, 'keyword')} checked.
       </p>
     );
   return (
