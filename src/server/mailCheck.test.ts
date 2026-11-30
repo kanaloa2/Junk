@@ -546,3 +546,11 @@ describe('scanMessage', () => {
     expect(m.body).toBe('Checked 0 emails, nothing caught.\na (Spam): couldn’t check. Sign in again.');
   });
 });
+
+describe('purgeMessage', () => {
+  it('says how many old junk emails were deleted', async () => {
+    const { purgeMessage } = await import('./mailCheck');
+    expect(purgeMessage(58)).toEqual({ title: 'Junk cleanup done', body: 'Deleted 58 junk emails a year old or older for good.' });
+    expect(purgeMessage(1).body).toBe('Deleted 1 junk email a year old or older for good.');
+  });
+});
