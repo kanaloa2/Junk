@@ -155,6 +155,12 @@ function scanMessage(lines, rescan) {
   });
   return { title, body: [summary, ...rows].join("\n").slice(0, 1500) };
 }
+function purgeMessage(deleted) {
+  return {
+    title: "Junk cleanup done",
+    body: `Deleted ${count(deleted, "junk email")} a year old or older for good.`
+  };
+}
 
 // src/server/graph.ts
 var GRAPH = "https://graph.microsoft.com/v1.0";
@@ -654,6 +660,7 @@ export {
   defaultFolder,
   errorMessage,
   friendlyImapError,
+  purgeMessage,
   redeemCode,
   rescanAccount,
   restoreToInbox,

@@ -29,6 +29,7 @@ import {
   defaultFolder,
   errorMessage,
   friendlyImapError,
+  purgeMessage,
   redeemCode,
   rescanAccount,
   restoreToInbox,
@@ -399,6 +400,20 @@ async function scanAndNotify(userId: string, accounts: { id: string; address: st
   await notify(userId, { ...scanMessage(lines, rescan), url: EMAILS_PAGE, tag: 'junk-scan' }).catch((e) => console.error('scan notify', errorMessage(e)));
 }
 
+/** Deletes junk a year old or older for good and tells each person how many went (nothing when none did). */
+async function purgeOld() {
+  const { data, error } = await db.rpc('junk_purge_old');
+  if (error) {
+    console.error('purge', errorMessage(error));
+    return;
+  }
+  for (const row of (data ?? []) as { user_id: string; deleted: number }[]) {
+    const n = Number(row.deleted) || 0;
+    console.log('purge', row.user_id, n);
+    if (n > 0) await notify(row.user_id, { ...purgeMessage(n), url: EMAILS_PAGE, tag: 'junk-purge' }).catch((e) => console.error('purge notify', errorMessage(e)));
+  }
+}
+
 async function kick(action: string, extra: Json = {}) {
   const res = await fetch(SELF, {
     method: 'POST',
@@ -631,6 +646,11 @@ Deno.serve(async (req) => {
       if (!k || key !== k) return reply({ ok: false, error: 'Not allowed.' }, 403);
       if (action === 'tick') {
         EdgeRuntime.waitUntil(tick(Number(body.again) || 0));
+        return reply({ ok: true }, 202);
+      }
+      if (action === 'purge') {
+        // Every night: junk a year old or older is deleted for good, and each person hears how many went.
+        EdgeRuntime.waitUntil(purgeOld());
         return reply({ ok: true }, 202);
       }
       if (action === 'probe') {
