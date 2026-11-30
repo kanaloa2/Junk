@@ -142,14 +142,16 @@ export function DataversePanel() {
       .catch(() => setAccount(null));
   }, [editing, config.clientId, config.tenantId]);
 
-  // Opened from the Emails page's "Sync with Dataverse": start the sync once signed in.
+  // Opened from the Emails page's "Sync with Dataverse": once signed in, sync on the server if it's set up
+  // (it keeps going with Junk closed and reports what it saved), or else here in the browser.
+  const [serverAuto, setServerAuto] = useState(false);
   useEffect(() => {
     if (!autoSync.current || !account || !ready || busy) return;
     autoSync.current = false;
     const p = new URLSearchParams(params);
     p.delete('sync');
     setParams(p, { replace: true });
-    void syncNow();
+    setServerAuto(true);
   }, [account, ready]);
 
   async function run<T>(what: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -454,6 +456,11 @@ export function DataversePanel() {
           lastSyncAt={lastSyncAt}
           syncSince={lastSyncAt ? new Date(new Date(lastSyncAt).getTime() - SYNC_MARGIN_MS).toISOString() : undefined}
           disabled={!!busy}
+          autoSync={serverAuto}
+          onAutoSync={(started) => {
+            setServerAuto(false);
+            if (!started) void syncNow();
+          }}
           getMetas={async () => {
             if (metas.email) {
               persist(mapping);
