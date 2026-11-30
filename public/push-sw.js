@@ -1,5 +1,5 @@
 // Loaded by Junk's service worker (see vite.config.ts): shows the notification the server import
-// sends when it finishes, and opens Junk when it's tapped.
+// or a scan sends when it finishes, and opens Junk when it's tapped.
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -12,7 +12,7 @@ self.addEventListener('push', (event) => {
       body: data.body || '',
       icon: 'icon-192.png',
       badge: 'icon-192.png',
-      tag: 'junk-import',
+      tag: data.tag || 'junk-import',
       data: { url: data.url || self.registration.scope },
     }),
   );

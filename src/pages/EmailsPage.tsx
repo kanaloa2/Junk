@@ -7,7 +7,7 @@ import { StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { canSync } from '../dataverse/DataversePanel';
 import { supabase } from '../supabase';
-import { listMailAccounts, scanAllNow } from '../lib/mailAccounts';
+import { listMailAccounts, scanAllNow, scanStartedText } from '../lib/mailAccounts';
 
 const PAGE = 50;
 
@@ -183,12 +183,7 @@ export function EmailsPage() {
   async function scanNow() {
     setScanning(true);
     try {
-      const r = await scanAllNow();
-      if (r.errors.length) toast(`Couldn’t check every account: ${r.errors[0]}`);
-      else if (!r.checked && r.busy) toast('Junk is already checking your mail. New matches show up here.');
-      else toast(`Checked ${plural(r.checked, 'new email')}${r.caught ? `, caught ${r.caught}` : ''}${r.deleted ? `, deleted ${r.deleted}` : ''}.`);
-      await load(0);
-      loadSide();
+      toast(scanStartedText(await scanAllNow()));
     } catch (e) {
       toast(`Couldn’t scan: ${(e as Error).message}`);
     } finally {

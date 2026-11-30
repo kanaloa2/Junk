@@ -17,6 +17,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.49.4';
 import { ImapFlow } from 'npm:imapflow@1.7.8';
 import PostalMime from 'npm:postal-mime@2.7.6';
 import tls from 'node:tls';
+import webpush from 'npm:web-push@3.6.7';
 import {
   GraphMailbox,
   IMAP_HOSTS,
@@ -31,6 +32,7 @@ import {
   redeemCode,
   rescanAccount,
   restoreToInbox,
+  scanMessage,
   type Account,
   type Cursor,
   type Folder,
@@ -39,6 +41,7 @@ import {
   type MailStore,
   type Ref,
   type RestoreRow,
+  type ScanLine,
 } from './mail.js';
 
 type Json = Record<string, unknown>;
@@ -46,6 +49,9 @@ type Json = Record<string, unknown>;
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SELF = `${SUPABASE_URL}/functions/v1/mail-accounts`;
 const APP = 'https://junk.cjbrowning7.workers.dev/#/settings';
+const EMAILS_PAGE = 'https://junk.cjbrowning7.workers.dev/#/';
+/** The public half of the key the server signs notifications with (the same as the Dataverse import's). */
+const VAPID_PUBLIC = 'BNpdBguhwEBLDA7i7w6Z24AqtQhHJKCb8tjXjw2XgX6T6J39kYFggJ8JE6RjknZEdJJoKPsCzUMnh-4Wf0WOUH8';
 const MS = {
   clientId: Deno.env.get('MS_MAIL_CLIENT_ID') || Deno.env.get('DATAVERSE_CLIENT_ID') || '18c75187-3491-4b70-9a49-36d936b97b4a',
   clientSecret: Deno.env.get('MS_MAIL_CLIENT_SECRET') || Deno.env.get('DATAVERSE_CLIENT_SECRET') || '',
@@ -75,14 +81,39 @@ const CORS = {
 };
 const reply = (body: Json, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
-let internalKey: string | null = null;
-async function internal(): Promise<string> {
-  if (internalKey === null) {
+let secrets: { junk_import_internal?: string; junk_vapid_private?: string } | null = null;
+async function serverSecrets() {
+  if (!secrets) {
     const { data, error } = await db.rpc('junk_server_secrets');
     if (error) throw error;
-    internalKey = String((data as Json).junk_import_internal ?? '');
+    secrets = (data ?? {}) as typeof secrets;
   }
-  return internalKey;
+  return secrets!;
+}
+async function internal(): Promise<string> {
+  return String((await serverSecrets()).junk_import_internal ?? '');
+}
+
+/** Sends a notification to every device that turned them on in Junk. Answers how many got it. */
+async function notify(userId: string, message: { title: string; body: string; url?: string; tag?: string }): Promise<number> {
+  const { data: subs } = await db.from('junk_push_subscriptions').select('id,endpoint,p256dh,auth').eq('user_id', userId);
+  if (!subs?.length) return 0;
+  const { junk_vapid_private } = await serverSecrets();
+  if (!junk_vapid_private) return 0;
+  webpush.setVapidDetails('https://junk.cjbrowning7.workers.dev', VAPID_PUBLIC, junk_vapid_private);
+  let sent = 0;
+  for (const s of subs) {
+    try {
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(message), { TTL: 86400, urgency: 'high' });
+      sent++;
+    } catch (e) {
+      const code = (e as { statusCode?: number }).statusCode;
+      // The device turned notifications off or the subscription expired.
+      if (code === 404 || code === 410) await db.from('junk_push_subscriptions').delete().eq('id', s.id);
+      else console.error('push failed', code, (e as Error).message);
+    }
+  }
+  return sent;
 }
 
 interface AccountRow extends Account {
@@ -332,22 +363,40 @@ async function learnAliases(a: AccountRow, mb: GraphMailbox) {
 }
 
 /** Scans these accounts one after another. An account another run is checking is tried again shortly. */
-async function scanAll(ids: string[], rescan: boolean) {
-  const deadline = Date.now() + (rescan ? RUN_MS : 45_000);
-  const total = { checked: 0, caught: 0, deleted: 0, busy: 0, errors: [] as string[] };
-  for (const id of ids) {
-    let r = await runAccount(id, { deadline, rescan });
-    for (let i = 0; r.busy && rescan && i < 6 && Date.now() + 15_000 < deadline; i++) {
+async function scanAll(accounts: { id: string; address: string; folders: Folder[] }[], rescan: boolean): Promise<ScanLine[]> {
+  const deadline = Date.now() + RUN_MS;
+  const lines: ScanLine[] = [];
+  for (const acc of accounts) {
+    let r = await runAccount(acc.id, { deadline, rescan });
+    for (let i = 0; r.busy && i < 6 && Date.now() + 15_000 < deadline; i++) {
       await new Promise((ok) => setTimeout(ok, 10_000));
-      r = await runAccount(id, { deadline, rescan });
+      r = await runAccount(acc.id, { deadline, rescan });
     }
-    if (r.busy) total.busy++;
-    total.checked += r.checked ?? 0;
-    total.caught += r.caught ?? 0;
-    total.deleted += r.trashed ?? 0;
-    if (r.error) total.errors.push(r.error);
+    lines.push({
+      address: acc.address,
+      folders: acc.folders.map((f) => f.name.split('/').pop() || f.name),
+      checked: r.checked ?? 0,
+      caught: r.caught ?? 0,
+      deleted: r.trashed ?? 0,
+      error: r.error,
+      busy: r.busy,
+      more: r.more,
+    });
   }
-  return total;
+  return lines;
+}
+
+/** Scans in the background and sends a notification with what it checked and found. */
+async function scanAndNotify(userId: string, accounts: { id: string; address: string; folders: Folder[] }[], rescan: boolean) {
+  let lines: ScanLine[];
+  try {
+    lines = await scanAll(accounts, rescan);
+  } catch (e) {
+    console.error('scan', userId, errorMessage(e));
+    await notify(userId, { title: 'Junk scan stopped', body: `Something went wrong: ${errorMessage(e).slice(0, 300)}`, url: EMAILS_PAGE, tag: 'junk-scan' }).catch(() => {});
+    return;
+  }
+  await notify(userId, { ...scanMessage(lines, rescan), url: EMAILS_PAGE, tag: 'junk-scan' }).catch((e) => console.error('scan notify', errorMessage(e)));
 }
 
 async function kick(action: string, extra: Json = {}) {
@@ -658,16 +707,17 @@ Deno.serve(async (req) => {
 
       case 'scan': {
         // Scan now (new mail in every account), or with rescan, the mail already in the watched folders,
-        // as when a keyword is added. A rescan runs in the background and answers straight away.
+        // as when a keyword is added. Either runs on the server, so Junk can be closed, and sends a
+        // notification with what it checked and found when it's done.
         const rescan = body.rescan === true;
-        const { data: accs, error } = await db.from('junk_mail_accounts').select('id,folders,enabled,status').eq('user_id', userId);
+        const { data: accs, error } = await db.from('junk_mail_accounts').select('id,address,folders,enabled,status').eq('user_id', userId).order('address');
         if (error) throw error;
-        const ids = (accs ?? []).filter((x) => x.enabled && Array.isArray(x.folders) && x.folders.length > 0 && x.status !== 'signin').map((x) => x.id as string);
-        if (rescan) {
-          if (ids.length) EdgeRuntime.waitUntil(scanAll(ids, true));
-          return reply({ ok: true, accounts: ids.length, started: ids.length > 0 });
-        }
-        return reply({ ok: true, accounts: ids.length, ...(await scanAll(ids, false)) });
+        const list = (accs ?? [])
+          .filter((x) => x.enabled && Array.isArray(x.folders) && x.folders.length > 0 && x.status !== 'signin')
+          .map((x) => ({ id: x.id as string, address: x.address as string, folders: x.folders as Folder[] }));
+        if (list.length) EdgeRuntime.waitUntil(scanAndNotify(userId, list, rescan));
+        const { count } = await db.from('junk_push_subscriptions').select('id', { count: 'exact', head: true }).eq('user_id', userId);
+        return reply({ ok: true, accounts: list.length, started: list.length > 0, notify: (count ?? 0) > 0 });
       }
 
       case 'restore': {

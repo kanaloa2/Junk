@@ -138,6 +138,23 @@ var JUNK_NAMES = /^(junk|junk e-?mail|junk mail|spam|bulk mail|\[gmail\]\/spam)$
 function defaultFolder(folders) {
   return folders.find((f) => f.special === "junk") ?? folders.find((f) => JUNK_NAMES.test(f.id) || JUNK_NAMES.test(f.name));
 }
+var count = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+function scanMessage(lines, rescan) {
+  const checked = lines.reduce((n, l) => n + l.checked, 0);
+  const caught = lines.reduce((n, l) => n + l.caught, 0);
+  const deleted = lines.reduce((n, l) => n + l.deleted, 0);
+  const failed = lines.filter((l) => l.error).length;
+  const what = rescan ? "email" : "new email";
+  const title = failed ? `Junk scan done, ${count(failed, "account")} with a problem` : rescan ? "Junk keyword scan done" : "Junk scan done";
+  const summary = !lines.length ? "No accounts have folders to watch." : caught ? `Caught ${caught.toLocaleString("en-US")} of ${count(checked, what)}${deleted ? `, deleted ${deleted.toLocaleString("en-US")}` : ""}.` : `Checked ${count(checked, what)}, nothing caught.`;
+  const rows = lines.map((l) => {
+    const name = `${l.address.split("@")[0]} (${l.folders.join(", ") || "no folders"})`;
+    if (l.error) return `${name}: couldn\u2019t check. ${l.error}`;
+    if (l.busy) return `${name}: already being checked, new matches show in Junk.`;
+    return `${name}: ${l.checked.toLocaleString("en-US")} checked, ${l.caught.toLocaleString("en-US")} caught${l.more ? ", more next check" : ""}.`;
+  });
+  return { title, body: [summary, ...rows].join("\n").slice(0, 1500) };
+}
 
 // src/server/graph.ts
 var GRAPH = "https://graph.microsoft.com/v1.0";
@@ -639,5 +656,6 @@ export {
   friendlyImapError,
   redeemCode,
   rescanAccount,
-  restoreToInbox
+  restoreToInbox,
+  scanMessage
 };

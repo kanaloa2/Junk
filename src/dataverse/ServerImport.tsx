@@ -154,7 +154,7 @@ export function ServerImport(props: {
               </button>
             </>
           ) : pushSupported() && !needsHomeScreen() ? (
-            <button className="btn btn-small btn-secondary" disabled={!!busy || !vapid} onClick={() => act('Turning on…', async () => (await enablePush(vapid), setPush(true), setNote('Notifications are on. You’ll get one when an import finishes.')))}>
+            <button className="btn btn-small btn-secondary" disabled={!!busy || !vapid} onClick={() => act('Turning on…', async () => (await enablePush(vapid), setPush(true), setNote('Notifications are on. You’ll get one when an import or a scan finishes.')))}>
               Notify me on this device when it’s done
             </button>
           ) : needsHomeScreen() ? (

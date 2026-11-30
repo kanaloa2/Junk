@@ -525,3 +525,24 @@ describe('ImapMailbox', () => {
     await expect(new ImapMailbox(c, parse).folders()).rejects.toMatchObject({ signin: true, message: 'The mail server didn’t accept that address and app password.' });
   });
 });
+
+describe('scanMessage', () => {
+  it('sums up a scan and lists each account', async () => {
+    const { scanMessage } = await import('./mailCheck');
+    const m = scanMessage(
+      [
+        { address: 'cjbrowning7@outlook.com', folders: ['Junk Email'], checked: 30, caught: 2, deleted: 2 },
+        { address: 'billy.bob.burke@outlook.com', folders: ['Junk Email'], checked: 12, caught: 0, deleted: 0 },
+      ],
+      false,
+    );
+    expect(m.title).toBe('Junk scan done');
+    expect(m.body).toBe('Caught 2 of 42 new emails, deleted 2.\ncjbrowning7 (Junk Email): 30 checked, 2 caught.\nbilly.bob.burke (Junk Email): 12 checked, 0 caught.');
+  });
+  it('says when nothing was caught or an account failed', async () => {
+    const { scanMessage } = await import('./mailCheck');
+    const m = scanMessage([{ address: 'a@b.com', folders: ['Spam'], checked: 0, caught: 0, deleted: 0, error: 'Sign in again.' }], true);
+    expect(m.title).toBe('Junk scan done, 1 account with a problem');
+    expect(m.body).toBe('Checked 0 emails, nothing caught.\na (Spam): couldn’t check. Sign in again.');
+  });
+});
