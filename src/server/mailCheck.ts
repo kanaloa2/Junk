@@ -330,10 +330,10 @@ export function scanMessage(lines: ScanLine[], rescan: boolean): { title: string
   return { title, body: [summary, ...rows].join('\n').slice(0, 1500) };
 }
 
-/** The notification for the nightly cleanup of junk a year old or older. */
+/** The notification for the nightly cleanup of junk from this day a year ago or earlier. */
 export function purgeMessage(deleted: number): { title: string; body: string } {
   return {
     title: 'Junk cleanup done',
-    body: `Deleted ${count(deleted, 'junk email')} a year old or older for good.`,
+    body: `Deleted ${count(deleted, 'junk email')} from this day a year ago or earlier for good.`,
   };
 }

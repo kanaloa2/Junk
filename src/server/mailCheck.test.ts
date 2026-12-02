@@ -550,7 +550,7 @@ describe('scanMessage', () => {
 describe('purgeMessage', () => {
   it('says how many old junk emails were deleted', async () => {
     const { purgeMessage } = await import('./mailCheck');
-    expect(purgeMessage(58)).toEqual({ title: 'Junk cleanup done', body: 'Deleted 58 junk emails a year old or older for good.' });
-    expect(purgeMessage(1).body).toBe('Deleted 1 junk email a year old or older for good.');
+    expect(purgeMessage(58)).toEqual({ title: 'Junk cleanup done', body: 'Deleted 58 junk emails from this day a year ago or earlier for good.' });
+    expect(purgeMessage(1).body).toBe('Deleted 1 junk email from this day a year ago or earlier for good.');
   });
 });

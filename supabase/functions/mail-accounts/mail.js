@@ -158,7 +158,7 @@ function scanMessage(lines, rescan) {
 function purgeMessage(deleted) {
   return {
     title: "Junk cleanup done",
-    body: `Deleted ${count(deleted, "junk email")} a year old or older for good.`
+    body: `Deleted ${count(deleted, "junk email")} from this day a year ago or earlier for good.`
   };
 }
 

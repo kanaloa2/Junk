@@ -400,7 +400,7 @@ async function scanAndNotify(userId: string, accounts: { id: string; address: st
   await notify(userId, { ...scanMessage(lines, rescan), url: EMAILS_PAGE, tag: 'junk-scan' }).catch((e) => console.error('scan notify', errorMessage(e)));
 }
 
-/** Deletes junk a year old or older for good and tells each person how many went (nothing when none did). */
+/** Deletes junk from this day a year ago or earlier for good and tells each person how many went (nothing when none did). */
 async function purgeOld() {
   const { data, error } = await db.rpc('junk_purge_old');
   if (error) {
@@ -649,7 +649,7 @@ Deno.serve(async (req) => {
         return reply({ ok: true }, 202);
       }
       if (action === 'purge') {
-        // Every night: junk a year old or older is deleted for good, and each person hears how many went.
+        // Every night: junk from this day a year ago or earlier is deleted for good, and each person hears how many went.
         EdgeRuntime.waitUntil(purgeOld());
         return reply({ ok: true }, 202);
       }
