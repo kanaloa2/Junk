@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { listAccounts, listEmails, listKeywords, mailboxOf, restoreEmails, type EmailFilter, type EmailRow, type Keyword, type MailboxCount } from '../lib/repo';
 import { mailboxLabel, plural, shortWhen } from '../lib/format';
-import { RANGES, dateRange, hasFilters, loadSavedFilters, saveFilters, setDate, toggleRange } from '../lib/savedFilters';
+import { RANGES, dateRange, hasListParams, loadListView, restoredSearch, saveFilters, saveListView, setDate, toggleRange, type ListView } from '../lib/savedFilters';
 import { StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { canSync } from '../dataverse/DataversePanel';
@@ -10,6 +10,8 @@ import { supabase } from '../supabase';
 import { listMailAccounts, scanAllNow, scanStartedText } from '../lib/mailAccounts';
 
 const PAGE = 50;
+/** The most rows brought back at once when returning to a long list. */
+const MAX_RESTORE = 500;
 
 const STATUSES: [string, string][] = [
   ['junk', 'Junk'],
@@ -22,17 +24,21 @@ const STATUSES: [string, string][] = [
 export function EmailsPage() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
-  // Filters are kept between visits. Opening the list with no filters in its address brings them back.
+  // Opening the list with nothing in its address brings back the list as it was last shown
+  // (search, filters, rows loaded and scroll), or the saved filters on a new visit.
   const [ready, setReady] = useState(false);
+  const restoring = useRef<ListView | null>(null);
+  // Nothing is saved or loaded until the restored address is in place, so an empty one never wipes it.
+  const waitFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!hasFilters(params)) {
-      const saved = loadSavedFilters();
-      if (hasFilters(saved)) {
-        const q = params.get('q');
-        if (q) saved.set('q', q);
-        setParams(saved, { replace: true });
-      }
+    let search = params.toString();
+    if (!hasListParams(params)) {
+      search = restoredSearch();
+      if (search) setParams(new URLSearchParams(search), { replace: true });
     }
+    const view = loadListView();
+    if (view && view.search === search && (view.scrollY > 0 || view.rows > PAGE)) restoring.current = view;
+    waitFor.current = search;
     setReady(true);
   }, []);
   const dates = dateRange(params);
@@ -45,7 +51,15 @@ export function EmailsPage() {
     status: params.get('status') ?? 'junk',
   };
   const [search, setSearch] = useState(f.q);
+  // The search box follows the address when the address changes by itself, like coming back to the list.
+  const sentQ = useRef(f.q);
+  useEffect(() => {
+    if (f.q === sentQ.current) return;
+    sentQ.current = f.q;
+    setSearch(f.q);
+  }, [f.q]);
   const [rows, setRows] = useState<EmailRow[] | null>(null);
+  const rowsRef = useRef<EmailRow[] | null>(null);
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
@@ -63,21 +77,39 @@ export function EmailsPage() {
   const latest = useRef(key);
 
   const set = (k: string, v: string) => {
-    const p = new URLSearchParams(params);
-    if (v) p.set(k, v);
-    else p.delete(k);
-    if (k === 'status' && v === 'junk') p.delete('status');
-    setParams(p, { replace: true });
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        if (v) p.set(k, v);
+        else p.delete(k);
+        if (k === 'status' && v === 'junk') p.delete('status');
+        return p;
+      },
+      { replace: true },
+    );
   };
+
+  // What the list shows right now, so a refresh or a return keeps the same rows.
+  const listSearch = params.toString();
+  const shown = useRef({ search: '', count: 0, scrollY: 0 });
 
   const load = useCallback(
     async (offset = 0) => {
       const mine = key;
       latest.current = key;
+      let limit = PAGE;
+      if (!offset) {
+        // A refresh keeps the rows already loaded, and a return brings back as many as were showing.
+        const want = shown.current.search === listSearch ? shown.current.count : restoring.current?.search === listSearch ? restoring.current.rows : 0;
+        limit = Math.min(Math.max(PAGE, want), MAX_RESTORE);
+      }
       try {
-        const r = await listEmails(f, offset, PAGE);
+        const r = await listEmails(f, offset, limit);
         if (latest.current !== mine) return;
-        setRows((old) => (offset && old ? [...old, ...r.rows.filter((x) => !old.some((o) => o.id === x.id))] : r.rows));
+        const next = offset && rowsRef.current ? [...rowsRef.current, ...r.rows.filter((x) => !rowsRef.current!.some((o) => o.id === x.id))] : r.rows;
+        rowsRef.current = next;
+        shown.current = { ...shown.current, search: listSearch, count: next.length };
+        setRows(next);
         setTotal(r.total);
         setError('');
       } catch (e) {
@@ -94,10 +126,46 @@ export function EmailsPage() {
 
   useEffect(() => {
     if (!ready) return;
+    if (waitFor.current !== null) {
+      if (listSearch !== waitFor.current) return;
+      waitFor.current = null;
+    }
     saveFilters(params);
+    if (loadListView()?.search !== listSearch) saveListView({ search: listSearch, scrollY: 0, rows: 0 });
     setSelected(new Set());
     void load(0);
   }, [load, ready]);
+
+  // Once the rows are back, scroll to where the list was.
+  useEffect(() => {
+    const view = restoring.current;
+    if (!rows || !view) return;
+    if (view.search !== listSearch) {
+      restoring.current = null;
+      return;
+    }
+    if (rows.length < Math.min(view.rows, total, MAX_RESTORE)) return;
+    restoring.current = null;
+    requestAnimationFrame(() => window.scrollTo(0, view.scrollY));
+  }, [rows, total, listSearch]);
+
+  // Remember how far down the list is, and keep it when leaving for an email or another tab.
+  useEffect(() => {
+    const onScroll = () => {
+      if (!restoring.current) shown.current.scrollY = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      rememberView();
+    };
+  }, []);
+
+  function rememberView() {
+    const s = shown.current;
+    if (s.search !== loadListView()?.search) return;
+    saveListView({ search: s.search, scrollY: s.scrollY, rows: s.count });
+  }
 
   useEffect(() => {
     loadSide();
@@ -117,7 +185,11 @@ export function EmailsPage() {
   // Debounce typing into the search box.
   useEffect(() => {
     if (search === f.q) return;
-    const t = setTimeout(() => set('q', search.trim() ? search : ''), 350);
+    const t = setTimeout(() => {
+      const q = search.trim() ? search : '';
+      sentQ.current = q;
+      set('q', q);
+    }, 350);
     return () => clearTimeout(t);
   }, [search]);
 
@@ -306,7 +378,14 @@ export function EmailsPage() {
               <label className="mail-check" aria-label={`Select ${r.subject || 'email'}`}>
                 <input type="checkbox" disabled={!canPick} checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
               </label>
-              <Link to={`/email/${r.id}`} className="mail-link">
+              <Link
+                to={`/email/${r.id}`}
+                className="mail-link"
+                onClick={() => {
+                  shown.current.scrollY = window.scrollY;
+                  rememberView();
+                }}
+              >
                 <span className="mail-top">
                   <span className="mail-from">{r.sender_name || r.sender || 'Unknown sender'}</span>
                   <span className="mail-when">{shortWhen(r.received_at)}</span>
