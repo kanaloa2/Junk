@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { dateRange, setDate, toggleRange } from './savedFilters';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dateRange, hasListParams, listPath, loadListView, restoredSearch, saveFilters, saveListView, setDate, toggleRange } from './savedFilters';
 
 const today = new Date(2026, 10, 29, 10, 0);
 const p = (s: string) => new URLSearchParams(s);
@@ -30,5 +30,50 @@ describe('time period chips', () => {
 
   it('clears a typed date', () => {
     expect(setDate(p('from=2026-11-01&to=2026-11-10'), 'to', '', today).toString()).toBe('from=2026-11-01');
+  });
+});
+
+describe('list view', () => {
+  const store = new Map<string, string>();
+  const fake = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: () => null,
+    length: 0,
+  } as unknown as Storage;
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal('sessionStorage', fake);
+    vi.stubGlobal('localStorage', fake);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the whole list address, search text included', () => {
+    saveListView({ search: 'q=invoice&account=a%40b.com&range=7d', scrollY: 840, rows: 100 });
+    expect(loadListView()).toEqual({ search: 'q=invoice&account=a%40b.com&range=7d', scrollY: 840, rows: 100 });
+    expect(listPath()).toBe('/?q=invoice&account=a%40b.com&range=7d');
+    expect(restoredSearch()).toBe('q=invoice&account=a%40b.com&range=7d');
+  });
+
+  it('falls back to the saved filters on a new visit', () => {
+    saveFilters(new URLSearchParams('status=all&kw=k1&q=ignored'));
+    sessionStorage.removeItem('junk.emailListView');
+    expect(loadListView()).toBeNull();
+    expect(restoredSearch()).toBe('kw=k1&status=all');
+    expect(listPath()).toBe('/');
+  });
+
+  it('a cleared list stays cleared', () => {
+    saveFilters(new URLSearchParams('status=all'));
+    saveListView({ search: '', scrollY: 0, rows: 0 });
+    expect(restoredSearch()).toBe('');
+  });
+
+  it('counts search text as part of the address', () => {
+    expect(hasListParams(new URLSearchParams('q=hi'))).toBe(true);
+    expect(hasListParams(new URLSearchParams('kw=1'))).toBe(true);
+    expect(hasListParams(new URLSearchParams(''))).toBe(false);
   });
 });

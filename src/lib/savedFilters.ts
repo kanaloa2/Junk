@@ -82,3 +82,59 @@ export function saveFilters(params: URLSearchParams): void {
 export function hasFilters(params: URLSearchParams): boolean {
   return SAVED_KEYS.some((k) => params.has(k));
 }
+
+/**
+ * The list exactly as it was last shown: its whole address (search text included), how far down it
+ * was scrolled and how many rows were loaded. Kept for this visit only, so going back from an email,
+ * or tapping the Emails tab, returns to the same spot.
+ */
+export interface ListView {
+  search: string;
+  scrollY: number;
+  rows: number;
+}
+const VIEW_KEY = 'junk.emailListView';
+
+function sessionStore(): Storage | null {
+  try {
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function loadListView(): ListView | null {
+  try {
+    const v = JSON.parse(sessionStore()?.getItem(VIEW_KEY) ?? 'null') as Partial<ListView> | null;
+    if (!v || typeof v.search !== 'string') return null;
+    return { search: v.search, scrollY: Number(v.scrollY) || 0, rows: Number(v.rows) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+export function saveListView(view: ListView): void {
+  try {
+    sessionStore()?.setItem(VIEW_KEY, JSON.stringify(view));
+  } catch {
+    /* storage is full or blocked */
+  }
+}
+
+/** Whether the address says anything about what the list shows, search text included. */
+export function hasListParams(params: URLSearchParams): boolean {
+  return hasFilters(params) || params.has('q');
+}
+
+/** The search string to open the list with when its address says nothing: this visit's list, else the saved filters. */
+export function restoredSearch(): string {
+  const view = loadListView();
+  if (view) return view.search;
+  return loadSavedFilters().toString();
+}
+
+/** Where "back to the list" goes: the list as it was last shown. */
+export function listPath(): string {
+  const search = loadListView()?.search ?? '';
+  return search ? `/?${search}` : '/';
+}

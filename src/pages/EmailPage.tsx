@@ -4,6 +4,7 @@ import { cancelRestore, getEmail, listKeywords, restoreEmails, type EmailFull, t
 import { longWhen, plural } from '../lib/format';
 import { Empty, StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
+import { listPath } from '../lib/savedFilters';
 
 /** The email's body in a locked-down frame: no scripts, no forms, and remote images only when asked. */
 export function bodyDoc(e: Pick<EmailFull, 'body' | 'body_type'>, images: boolean): string {
@@ -46,13 +47,21 @@ export function EmailPage() {
   if (email === null)
     return (
       <Empty icon="📭" title={error || 'Email not found'}>
-        <Link className="btn btn-secondary" to="/">
+        <Link className="btn btn-secondary" to={listPath()}>
           Back to Junk
         </Link>
       </Empty>
     );
 
   const kwById = new Map(keywords.map((k) => [k.id, k]));
+
+  // Back to the list as it was: one step back when the list is behind this page in the app,
+  // otherwise straight to the last list shown (say after opening a link or reopening the app).
+  function goBack() {
+    const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+    if (idx > 0) navigate(-1);
+    else navigate(listPath(), { replace: true });
+  }
 
   async function restore() {
     if (!email) return;
@@ -72,7 +81,7 @@ export function EmailPage() {
     <div className="page">
       <nav className="crumbs" aria-label="Breadcrumb">
         <span className="crumb">
-          <button className="link-btn" onClick={() => (history.length > 1 ? navigate(-1) : navigate('/'))}>
+          <button className="link-btn" onClick={goBack}>
             ‹ Junk
           </button>
         </span>
